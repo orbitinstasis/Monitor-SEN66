@@ -113,6 +113,8 @@ static air_sample_t s_last;
 static const lv_font_t *val_font(void) { return s_cfg.large_text ? &ui_font_28 : &ui_font_22; }
 static const lv_font_t *name_font(void) { return s_cfg.large_text ? &ui_font_16 : &ui_font_14; }
 
+#define UI_CLOCK_BATTERY_OFF_S 180 // fork.9.1: clock mode on battery
+
 // fork.9: clock mode has its own level and never dims.
 static uint8_t current_brightness(void)
 {
@@ -837,7 +839,10 @@ static void on_activity(lv_event_t *e)
 // live backdrop blur.
 #define PANEL_OPEN_Y     (SCR_H / 2 - 60)  // press must start above y = -60
 #define PANEL_DRAG_START 12                // px down before the panel appears
-#define PANEL_COMMIT_PX  60                // released past this: open / close
+// fork.9.1: 60 -> 30. At this frame rate the last touch points before the
+// finger lifts are often missed, so a short drag measured short and the
+// panel sprang back unless the finger was held at the end (owner).
+#define PANEL_COMMIT_PX  30                // released past this: open / close
 #define PANEL_ANIM_MS    180
 #define RESTART_ARM_MS   3000
 #ifndef PANEL_BLUR
@@ -1195,7 +1200,13 @@ static void on_pnl_slider(lv_event_t *e)
         if (clock && s_pcb.clock_brightness_changed) s_pcb.clock_brightness_changed((uint8_t)v);
         if (!clock && s_pcb.brightness_changed) s_pcb.brightness_changed((uint8_t)v);
     } else if (s_set_brightness && !s_dimmed) {
-        s_set_brightness((uint8_t)v);
+        // fork.9.1: at most one panel command every 40 ms while dragging; each
+        // one is a QSPI transfer that holds up the redraw of the slider.
+        static uint32_t last_ms;
+        if (lv_tick_elaps(last_ms) >= 40) {
+            last_ms = lv_tick_get();
+            s_set_brightness((uint8_t)v);
+        }
     }
 }
 
@@ -1459,6 +1470,7 @@ void ui_set_panel_info(const ui_panel_info_t *info)
 // stays at clock_brightness, set from the panel or the web page.
 static lv_obj_t *s_ck_time, *s_ck_date, *s_ck_temp, *s_ck_hum;
 static lv_obj_t *s_ck_name[3], *s_ck_val[3];
+static lv_obj_t *s_ck_bat;      // fork.9.1: small battery level, on battery only
 static char s_ck_time_str[8] = "--:--";
 static char s_ck_date_str[48];
 static lv_point_t s_ck_press;
@@ -1534,7 +1546,15 @@ static void clock_build(void)
 
     // Time: 98 px line box centred at -75 (-124..-26). The circle is ~418 px
     // wide at y = -124, the top of the digits.
+#if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
+    // fork.9.1: LVGL's own 64 KB pool cannot fit the ~8 KB glyph buffer of
+    // the big digits, and a failed LVGL allocation is an endless loop (the
+    // fork.9 freeze). Until sdkconfig is regenerated with
+    // CONFIG_LV_USE_CLIB_MALLOC, clock mode uses the 48 px font instead.
+    s_ck_time = make_label(s_clock_view, &ui_font_48, 0xe2e8f0);
+#else
     s_ck_time = make_label(s_clock_view, &font_clock_big, 0xe2e8f0);
+#endif
     lv_obj_align(s_ck_time, LV_ALIGN_CENTER, 0, -75);
     s_ck_date = make_label(s_clock_view, &ui_font_22, 0x94a3b8);
     lv_obj_align(s_ck_date, LV_ALIGN_CENTER, 0, -2);
@@ -1554,6 +1574,10 @@ static void clock_build(void)
         s_ck_val[i] = value_unit_create(s_clock_view, &ui_font_22,
                                         air_metric_unit_ui(CK_SMALL[i]), dx, 128, NULL);
     }
+    // fork.9.1 (owner): on battery a very small battery level at the bottom,
+    // so it is clear why the screen will switch off after a few minutes.
+    s_ck_bat = make_label(s_clock_view, &ui_font_14, 0x94a3b8);
+    lv_obj_align(s_ck_bat, LV_ALIGN_CENTER, 0, 176);
 }
 
 void ui_clock_show(bool on)
@@ -1572,6 +1596,12 @@ void ui_clock_show(bool on)
 }
 
 bool ui_clock_is_on(void) { return s_clock_on; }
+
+void ui_refresh_brightness(void)
+{
+    if (!s_set_brightness) return;
+    s_set_brightness(s_dimmed ? (s_on_battery ? 0 : s_cfg.night_brightness) : current_brightness());
+}
 
 void ui_set_date(int wday, int mday, int mon, int year)
 {
@@ -2009,6 +2039,21 @@ void ui_set_status(const char *time_str, bool wifi, bool mqtt, bool mqtt_configu
                                             : 0x94a3b8;
         text_color(s_status_bat, col(color));
     }
+
+    // fork.9.1: clock mode's small battery level, on battery only
+    if (s_ck_bat) {
+        if (s_on_battery && bat_pct >= 0) {
+            char b[24];
+            const char *lvl = bat_pct >= 80 ? LV_SYMBOL_BATTERY_FULL : bat_pct >= 55 ? LV_SYMBOL_BATTERY_3
+                            : bat_pct >= 30 ? LV_SYMBOL_BATTERY_2 : bat_pct >= 12 ? LV_SYMBOL_BATTERY_1
+                                            : LV_SYMBOL_BATTERY_EMPTY;
+            snprintf(b, sizeof(b), "%s %d%%", lvl, bat_pct);
+            label_text(s_ck_bat, b);
+            text_color(s_ck_bat, col(bat_pct < 20 ? 0xef4444 : 0x64748b));
+        } else {
+            label_text(s_ck_bat, "");
+        }
+    }
 }
 
 void ui_set_on_battery(bool on_battery)
@@ -2135,6 +2180,13 @@ void ui_tick_1s(void)
 
     if (s_dimmed && inactivo_ms < 1500) {
         ui_wake(); // there was a touch: turn on and go back to the previous page
+    } else if (s_clock_on && s_on_battery && !s_dimmed && s_idle_s >= UI_CLOCK_BATTERY_OFF_S) {
+        // fork.9.1 (owner): clock mode never dims on mains, but on battery
+        // the screen goes black after 3 minutes; a touch brings the clock
+        // back.
+        s_dimmed = true;
+        panel_close(false);
+        if (s_set_brightness) s_set_brightness(0);
     } else if (timeout && !s_dimmed && !s_clock_on && s_idle_s >= timeout) {
         // (fork.9: never in clock mode, owner's choice, even on battery)
         s_dimmed = true;

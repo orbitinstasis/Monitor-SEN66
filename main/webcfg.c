@@ -47,11 +47,14 @@ static webcfg_fan_fn s_fan;
 static webcfg_fanclean_fn s_fanclean;
 static webcfg_history_fn s_get_history;
 static webcfg_reason_fn s_alarm_reason;   // fork.6
+static void (*s_bright_restore)(void);    // fork.9.1
 static webcfg_gas_raw_fn s_gas_raw;       // fork.6
 
 void webcfg_set_fan(webcfg_fan_fn fn) { s_fan = fn; }
 void webcfg_set_fan_clean(webcfg_fanclean_fn fn) { s_fanclean = fn; }
 void webcfg_set_history(webcfg_history_fn fn) { s_get_history = fn; }
+void webcfg_set_brightness_restore(void (*restore)(void)) { s_bright_restore = restore; }
+
 void webcfg_set_diag(webcfg_reason_fn reason, webcfg_gas_raw_fn gas_raw)
 {
     s_alarm_reason = reason;
@@ -102,6 +105,7 @@ static const char k_page[] =
 ".rules input[type=number]{padding:6px 7px;font-size:14px}\n"
 ".rules .u{color:#64748b;font-size:12px}\n"
 "button.q{margin:0 0 0 6px;padding:0 7px;min-width:22px;height:22px;line-height:22px;border-radius:11px;background:#64748b;color:#fff;font-size:13px;font-weight:700;vertical-align:middle}\n"
+".hk{display:inline-flex;align-items:center;margin:4px 14px 4px 0;font-size:14px;color:#cbd5e1;cursor:pointer}\n"
 ".help{background:#0f172a;border:1px solid #334155;border-radius:9px;padding:10px;margin-top:8px;font-size:13px;color:#cbd5e1}\n"
 "</style>\n"
 "<h1>Monitor SEN66<span id=pw class=pw></span></h1><div id=sub class=hint></div>\n"
@@ -254,18 +258,24 @@ static const char k_page[] =
 "<button type=submit>Save and restart</button></form><div id=msg></div></div>\n"
 "\n"
 "<h2>History</h2><div class=card>\n"
-"<div class=grid>\n"
-"<div><label>Metric</label><select id=hm onchange=hist()>\n"
-"<option value=voc>VOC index</option><option value=pm25>PM2.5</option><option value=co2>CO2</option>\n"
-"<option value=nox>NOx index</option><option value=pm1>PM1.0</option><option value=pm4>PM4.0</option><option value=pm10>PM10</option>\n"
-"<option value=temperature>Temperature</option><option value=humidity>Humidity</option><option value=noise>Noise</option>\n"
-"</select></div>\n"
-"<div><label>Period</label><select id=hs onchange=hist()>\n"
+/* fork.9.1 (owner): a checkbox per reading, one colour each, instead of the
+   metric dropdown; only the ticked ones are drawn */
+"<label>Show</label><div>\n"
+"<label class=hk id=hkw_voc><input type=checkbox id=hk_voc onchange=hsel()><span style='color:#a3e635'>&#9679;</span>&nbsp;VOC</label>\n"
+"<label class=hk id=hkw_co2><input type=checkbox id=hk_co2 onchange=hsel()><span style='color:#e2e8f0'>&#9679;</span>&nbsp;CO2</label>\n"
+"<label class=hk id=hkw_pm1><input type=checkbox id=hk_pm1 onchange=hsel()><span style='color:#60a5fa'>&#9679;</span>&nbsp;PM1.0</label>\n"
+"<label class=hk id=hkw_pm25><input type=checkbox id=hk_pm25 onchange=hsel()><span style='color:#2dd4bf'>&#9679;</span>&nbsp;PM2.5</label>\n"
+"<label class=hk id=hkw_pm4><input type=checkbox id=hk_pm4 onchange=hsel()><span style='color:#c084fc'>&#9679;</span>&nbsp;PM4.0</label>\n"
+"<label class=hk id=hkw_pm10><input type=checkbox id=hk_pm10 onchange=hsel()><span style='color:#f472b6'>&#9679;</span>&nbsp;PM10</label>\n"
+"<label class=hk id=hkw_nox><input type=checkbox id=hk_nox onchange=hsel()><span style='color:#fb923c'>&#9679;</span>&nbsp;NOx</label>\n"
+"<label class=hk id=hkw_temperature><input type=checkbox id=hk_temperature onchange=hsel()><span style='color:#facc15'>&#9679;</span>&nbsp;Temperature</label>\n"
+"<label class=hk id=hkw_humidity><input type=checkbox id=hk_humidity onchange=hsel()><span style='color:#38bdf8'>&#9679;</span>&nbsp;Humidity</label>\n"
+"<label class=hk id=hkw_noise><input type=checkbox id=hk_noise onchange=hsel()><span style='color:#94a3b8'>&#9679;</span>&nbsp;Noise</label>\n"
+"</div>\n"
+"<label>Period</label><select id=hs onchange=hist()>\n"
 "<option value=60>1 hour</option><option value=180 selected>3 hours</option><option value=360>6 hours</option>\n"
 "<option value=720>12 hours</option><option value=1440>24 hours</option>\n"
-"</select></div>\n"
-"</div>\n"
-"<div class=pg style='margin-top:10px'><input type=checkbox id=hpm onchange=hist()><span>Show PM1.0, PM2.5, PM4.0 and PM10 together</span></div>\n"
+"</select>\n"
 "<canvas id=hc style='width:100%;height:220px;margin-top:12px;display:block'></canvas>\n"
 "<div id=hmsg class=hint></div>\n"
 "<div class=row style='margin-top:12px'>\n"
@@ -366,6 +376,9 @@ static const char k_page[] =
 " const s={brightness:'bv',night_brightness:'nv',alarm_volume:'av',clock_brightness:'cbv'}[e.name];\n"
 " if(s)document.getElementById(s).textContent=e.value;\n"
 " if(e.name=='brightness'||e.name=='clock_brightness')fetch('/api/brightness?v='+e.value+(e.name=='clock_brightness'?'&raw=1':''),{method:'POST'});\n"
+/* fork.9.1: the clock preview ends 2 s after the slider stops (it used to
+   stay until the screen dimmed) */
+" if(e.name=='clock_brightness'){clearTimeout(window.CKT);window.CKT=setTimeout(()=>fetch('/api/brightness?restore=1',{method:'POST'}),2000)}\n"
 "}\n"
 "async function refresh(){const s=await(await fetch('/api/state')).json();\n"
 " document.getElementById('sub').textContent=s.name+' - v'+s.version+' - '+s.id+' - '+s.ip;\n"
@@ -397,7 +410,7 @@ static const char k_page[] =
 "async function snooze(m){await post('/api/snooze?min='+(parseInt(m)||0));refresh()}\n"
 "async function load(){const c=await(await fetch('/api/settings')).json();\n"
 " rules(c);\n"
-" if(!(c.rules||[]).some(r=>r.k=='noise')){const o=document.querySelector('#hm option[value=noise]');if(o)o.remove();\n"
+" if(!(c.rules||[]).some(r=>r.k=='noise')){const o=document.querySelector('#hkw_noise');if(o)o.remove();\n"
 "  const n=document.forms.f.noise_offset_db;if(n){n.style.display='none';if(n.previousElementSibling)n.previousElementSibling.style.display='none';if(n.nextElementSibling)n.nextElementSibling.style.display='none'}\n"
 "  const p5=document.getElementById('pg5');if(p5&&p5.parentElement)p5.parentElement.style.display='none'}\n"
 " if(c.alarm_snooze_min)document.getElementById('snz').value=c.alarm_snooze_min;\n"
@@ -441,37 +454,43 @@ static const char k_page[] =
 " const r=await fetch('/api/settings',{method:'POST',body:JSON.stringify(d)});\n"
 " m.textContent=r.ok?'Restored. Restarting...':'Error restoring'}\n"
 "const U={voc:'index',nox:'index',pm25:'ug/m3',pm1:'ug/m3',pm4:'ug/m3',pm10:'ug/m3',co2:'ppm',temperature:'C',humidity:'%',noise:'dB'};\n"
-"const PMK=['pm1','pm25','pm4','pm10'],PMC={pm1:'#60a5fa',pm25:'#2dd4bf',pm4:'#c084fc',pm10:'#f472b6'};\n"
-"async function hist(){const sp=document.getElementById('hs').value,mk=document.getElementById('hm').value;\n"
-" const all=document.getElementById('hpm').checked,msg=document.getElementById('hmsg');let t;\n"
-" document.getElementById('hm').disabled=all;\n"
+"const HK=['voc','co2','pm1','pm25','pm4','pm10','nox','temperature','humidity','noise'];\n"
+"const HC={voc:'#a3e635',co2:'#e2e8f0',pm1:'#60a5fa',pm25:'#2dd4bf',pm4:'#c084fc',pm10:'#f472b6',nox:'#fb923c',temperature:'#facc15',humidity:'#38bdf8',noise:'#94a3b8'};\n"
+/* remembered per browser; VOC alone the first time */
+"let HSEL=['voc'];try{const v=JSON.parse(localStorage.getItem('hsel')||'null');if(Array.isArray(v))HSEL=v}catch(e){}\n"
+"for(const k of HK){const e=document.getElementById('hk_'+k);if(e)e.checked=HSEL.includes(k)}\n"
+"function hsel(){HSEL=HK.filter(k=>{const e=document.getElementById('hk_'+k);return e&&e.checked});\n"
+" try{localStorage.setItem('hsel',JSON.stringify(HSEL))}catch(e){}hist()}\n"
+"async function hist(){const sp=document.getElementById('hs').value,msg=document.getElementById('hmsg');let t;\n"
+" if(!HSEL.length){msg.textContent='Tick at least one reading.';draw([],'',+sp);return}\n"
 " try{t=await(await fetch('/api/history?span='+sp)).text()}catch(e){msg.textContent='Could not load history';return}\n"
 " const L=t.trim().split('\\n'),H=L[0].split(',');\n"
-" const S=(all?PMK:[mk]).map(k=>{const c=H.indexOf(k),P=[];\n"
+" const S=HSEL.filter(k=>H.indexOf(k)>=0).map(k=>{const c=H.indexOf(k),P=[];\n"
 "  for(let i=1;i<L.length;i++){const r=L[i].split(',');const v=parseFloat(r[c]);P.push([+r[1],isNaN(v)?null:v])}\n"
-"  return {k,P,col:all?PMC[k]:'#38bdf8'}});\n"
-" draw(S,all?'ug/m3':U[mk],+sp,all)}\n"
-/* fork.9: one or several series on one shared scale (the four PM sizes
-   compare honestly that way), in the same hues as the screen's PM page */
-"function draw(S,un,sp,all){const cv=document.getElementById('hc'),g=cv.getContext('2d'),d=devicePixelRatio||1;\n"
+"  return {k,P,col:HC[k]}});\n"
+" const un=[...new Set(S.map(s=>U[s.k]))];draw(S,un.length==1?un[0]:'',+sp)}\n"
+/* fork.9.1: series with the same unit share one scale (so the PM sizes
+   compare honestly); mixed units get one scale each, like the screen's
+   climate and gases charts, and the legend gives each one's range */
+"function draw(S,un,sp){const cv=document.getElementById('hc'),g=cv.getContext('2d'),d=devicePixelRatio||1;\n"
 " const W=cv.width=cv.clientWidth*d,H=cv.height=220*d;g.clearRect(0,0,W,H);\n"
-" const V=[].concat(...S.map(s=>s.P.filter(p=>p[1]!=null))),msg=document.getElementById('hmsg');\n"
-" if(!V.length){msg.textContent='No data yet for this period.';return}\n"
-" let lo=Math.min(...V.map(p=>p[1])),hi=Math.max(...V.map(p=>p[1]));if(hi-lo<1){hi+=0.5;lo-=0.5}\n"
-" const P0=S[0].P,t1=P0.length?P0[P0.length-1][0]:Date.now()/1000,t0=t1-sp*60,pad=30*d;\n"
-" const X=t=>pad+(t-t0)/(t1-t0)*(W-pad*1.3),Y=v=>H-pad-(v-lo)/(hi-lo)*(H-pad*1.7);\n"
-" g.strokeStyle='#334155';g.lineWidth=d;g.beginPath();g.moveTo(pad,Y(lo));g.lineTo(W,Y(lo));g.moveTo(pad,Y(hi));g.lineTo(W,Y(hi));g.stroke();\n"
+" const msg=document.getElementById('hmsg');if(!S.length)return;\n"
+" const rng=P=>{const V=P.filter(p=>p[1]!=null).map(p=>p[1]);if(!V.length)return null;let lo=Math.min(...V),hi=Math.max(...V);if(hi-lo<1){hi+=0.5;lo-=0.5}return [lo,hi]};\n"
+" const all=[].concat(...S.map(s=>s.P)),R0=rng(all);if(!R0){msg.textContent='No data yet for this period.';return}\n"
+" const shared=!!un,P0=S[0].P,t1=P0.length?P0[P0.length-1][0]:Date.now()/1000,t0=t1-sp*60,pad=30*d;\n"
+" const X=t=>pad+(t-t0)/(t1-t0)*(W-pad*1.3),Yr=(v,r)=>H-pad-(v-r[0])/(r[1]-r[0])*(H-pad*1.7);\n"
+" g.strokeStyle='#334155';g.lineWidth=d;g.beginPath();g.moveTo(pad,Yr(R0[0],R0));g.lineTo(W,Yr(R0[0],R0));g.moveTo(pad,Yr(R0[1],R0));g.lineTo(W,Yr(R0[1],R0));g.stroke();\n"
 " g.fillStyle='#94a3b8';g.font=(11*d)+'px system-ui';\n"
-" g.fillText(hi.toFixed(hi<20?1:0)+' '+un,2,Y(hi)-4*d);g.fillText(lo.toFixed(lo<20?1:0),2,Y(lo)+4*d);\n"
+" if(shared){g.fillText(R0[1].toFixed(R0[1]<20?1:0)+' '+un,2,Yr(R0[1],R0)-4*d);g.fillText(R0[0].toFixed(R0[0]<20?1:0),2,Yr(R0[0],R0)+4*d)}\n"
 " const f=t=>new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});\n"
 " g.fillText(f(t0),pad,H-8*d);g.fillText(f(t1),W-50*d,H-8*d);\n"
-" for(const s of S.slice().reverse()){g.strokeStyle=s.col;g.lineWidth=2*d;g.beginPath();let on=false;\n"
-"  for(const p of s.P){if(p[1]==null){on=false;continue}const x=X(p[0]),y=Y(p[1]);if(on)g.lineTo(x,y);else g.moveTo(x,y);on=true}\n"
+" const leg=[];\n"
+" for(const s of S.slice().reverse()){const r=shared?R0:rng(s.P);if(!r)continue;g.strokeStyle=s.col;g.lineWidth=2*d;g.beginPath();let on=false;\n"
+"  for(const p of s.P){if(p[1]==null){on=false;continue}const x=X(p[0]),y=Yr(p[1],r);if(on)g.lineTo(x,y);else g.moveTo(x,y);on=true}\n"
 "  g.stroke()}\n"
-" const span=(sp>=60?sp/60+' h':sp+' min');\n"
-" if(all){msg.innerHTML=S.map(s=>{const v=s.P.filter(p=>p[1]!=null);return '<span style=\"color:'+s.col+'\">&#9679; '+M[s.k][0]+' '+(v.length?v[v.length-1][1]:'--')+'</span>'}).join(' &nbsp; ')+' &nbsp; ug/m3, latest values, over '+span;return}\n"
-" const last=V[V.length-1][1];\n"
-" msg.textContent='Latest '+last+' '+un+', range '+lo.toFixed(1)+' to '+hi.toFixed(1)+' '+un+' over '+span}\n"
+" for(const s of S){const v=s.P.filter(p=>p[1]!=null),r=rng(s.P),dp=M[s.k]?M[s.k][2]:1;\n"
+"  leg.push('<span style=\"color:'+s.col+'\">&#9679; '+(M[s.k]?M[s.k][0]:s.k)+' '+(v.length?v[v.length-1][1]:'--')+' '+U[s.k]+(r?' ('+r[0].toFixed(dp)+'-'+r[1].toFixed(dp)+')':'')+'</span>')}\n"
+" msg.innerHTML=leg.join(' &nbsp; ')+'<br>Latest values (range) over '+(sp>=60?sp/60+' h':sp+' min')+(shared?'':'. Mixed units: each line has its own scale.')}\n"
 "load();refresh();hist();setInterval(refresh,5000);setInterval(hist,60000);\n"
 "</script></html>\n";
 
@@ -1188,6 +1207,13 @@ static esp_err_t h_fan(httpd_req_t *req)
 static esp_err_t h_brightness(httpd_req_t *req)
 {
     char q[32], v[8], raw[4];
+    // fork.9.1: restore=1 ends a preview (the clock slider sends it 2 s after
+    // the last movement): back to what the screen should show right now.
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+        httpd_query_key_value(q, "restore", raw, sizeof(raw)) == ESP_OK && raw[0] == '1') {
+        if (s_bright_restore) s_bright_restore();
+        return httpd_resp_sendstr(req, "ok");
+    }
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK ||
         httpd_query_key_value(q, "v", v, sizeof(v)) != ESP_OK) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing v");

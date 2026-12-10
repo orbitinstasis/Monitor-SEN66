@@ -438,8 +438,10 @@ a status summary, About and Restart (two taps).
 
 **Clock mode** (fork.9): tap the clock at the top of any page. Big time, the
 full date, temperature and humidity large, CO2 / PM2.5 / VOC smaller. Tap
-anywhere to go back. It never dims, even on battery: it stays at the clock
-brightness set in the panel or the web page. It can also be the start-up
+anywhere to go back. On mains it never dims: it stays at the clock
+brightness set in the panel or the web page. On battery it shows a small
+battery level and goes black after 3 minutes without a touch; a touch brings
+the clock back. It can also be the start-up
 view (web panel, Display, "Show at start-up").
 
 **Power indicator**: at the bottom of the ring, just below the charts. On
@@ -839,6 +841,59 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 at version **1.7.3** (`main/version.h`), taken as a source snapshot (ZIP, no
 git history) in December 2026. To see exactly what this fork changed, diff
 against upstream 1.7.3.
+
+### [1.7.3-fork.9.1] - 2026-12-10
+
+Fixes from the fork.9 device test. Checked on the PC (host tests, scripted
+touch test now 38 cases, renders, browser run of the web page); not yet
+flashed.
+
+**Before building: delete `sdkconfig` again** (not `sdkconfig.defaults`).
+The fix below is a new LVGL setting, and an existing sdkconfig does not pick
+it up. Until then clock mode uses a smaller font so it cannot freeze, and the
+boot log warns.
+
+#### Fixed
+- **Tapping the clock froze the screen** (and the web page stopped
+  answering). LVGL used its own fixed 64 KB memory pool; drawing the 130 px
+  clock digits needs an ~8 KB glyph buffer, the nearly full pool could not
+  provide it, and LVGL's failed-allocation assert is an endless loop, so the
+  LVGL task spun and the task watchdog fired (owner's log: stuck at
+  `lv_draw_label.c:646`, the `LV_ASSERT_MALLOC`). The simulator uses the C
+  heap, which is why it never showed there. Now `CONFIG_LV_USE_CLIB_MALLOC=y`:
+  LVGL allocates from the normal heap, so blocks of 4 KB and more go to PSRAM
+  and the 64 KB static pool in internal RAM is freed. As a safety net, a
+  build still on the built-in pool uses the 48 px font for clock mode and
+  logs a warning. Files: `sdkconfig.defaults`, `main/ui.c`, `main/app_main.c`.
+- **Web clock brightness preview never ended** (it stayed until the screen
+  dimmed). The page now asks the device to restore its current brightness 2 s
+  after the slider stops (`/api/brightness?restore=1`, which re-applies the
+  normal, clock-mode or dimmed level). Files: `main/webcfg.c/.h`
+  (`webcfg_set_brightness_restore`), `main/ui.c/.h`
+  (`ui_refresh_brightness`), `main/app_main.c`.
+- **Panel needed a long drag held at the end**, like the old page swipes:
+  the release distance to open or close drops from 60 to 30 px. File:
+  `main/ui.c` (`PANEL_COMMIT_PX`).
+
+#### Changed
+- **Clock mode on battery** (owner): a small battery level at the bottom (red
+  below 20 %), and the screen goes black after 3 minutes without a touch; a
+  touch brings the clock back. On mains it still never dims. File:
+  `main/ui.c` (`UI_CLOCK_BATTERY_OFF_S`).
+- **Web history: a checkbox per reading** instead of the metric dropdown, one
+  colour each; only the ticked ones are drawn. Readings with the same unit
+  share one scale (the four PM sizes compare honestly); mixed units get one
+  scale each, and the legend gives each line's latest value and range. The
+  choice is remembered in the browser. Replaces fork.9's "show PM together"
+  box. File: `main/webcfg.c`.
+- Panel brightness sliders send at most one brightness command every 40 ms
+  while dragging (each is a QSPI transfer that held up the slider redraw).
+- The clock font now includes "-" (and ".") so "--:--" before the time is set
+  draws properly. Files: `tools/gen_clock_font.py`, `main/fonts/font_clock_big.c`.
+- Boot log: which LVGL allocator the build uses, and the large text and
+  start-up view settings.
+- Simulator: `BATTERY=1` / `BATTERY=low`. File: `sim/main.c`.
+- `APP_VERSION` is `1.7.3-fork.9.1`.
 
 ### [1.7.3-fork.9] - 2026-12-10
 

@@ -735,6 +735,23 @@ sending it. LVGL's `lv_snapshot` of the screen never includes the top layer.
   - PM series slot 0 is drawn on top (lv_chart draws last-to-first).
   - All page children stay non-clickable; taps are hit-tested in
     `on_tile_clicked` (clock label, PM values, edges) in that order.
+  - **fork.9 device test (10-12-2026):** tapping the clock FROZE the device:
+    LVGL's built-in 64 KB pool could not give the ~8 KB glyph buffer for the
+    130 px digits and `LV_ASSERT_MALLOC` loops forever (task WDT on IDLE0,
+    LVGL task in lv_draw_label.c:646). fork.9.1 switches to
+    `CONFIG_LV_USE_CLIB_MALLOC` (owner must delete sdkconfig again) with a
+    48 px fallback font when built on the old pool. LESSON: the simulator
+    uses the C heap, so LVGL memory exhaustion never shows there; anything
+    that allocates big LVGL buffers must be thought through for the device.
+    Watch the "free internal heap" boot line after this change.
+    Other results: panel drag needed a long held drag (commit 60 -> 30 px);
+    web clock preview never ended (restore=1 after 2 s); reminder ring OK;
+    large text "no change" after the panel double tap: NOT reproduced on the
+    PC (the code path saves and restarts); asked the owner to check the
+    boot log line "large text: on/off" and what changes (secondary values
+    only). Owner asked: clock mode on battery shows a small battery level
+    and goes black after 3 min (done in fork.9.1); web history checkbox per
+    reading (done).
   - Still open from the original panel spec (fork.8 built a reduced panel):
     dimmed-brightness slider, Dim-after stepper, 1-min auto-close, last fan
     clean + Clean fan now, battery voltage, uptime, Tapo state (background

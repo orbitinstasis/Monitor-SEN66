@@ -262,6 +262,8 @@ int main(int argc, char **argv)
             // documentation images come out with the battery in red and it
             // looks like a fault.
             int bat = shots_dir ? 82 : 100 - (int)((vnow_s / 40) % 105);
+            // fork.9.1: BATTERY=1 runs "on battery", BATTERY=low also at 15 %
+            if (getenv("BATTERY")) { ui_set_on_battery(true); if (!strcmp(getenv("BATTERY"), "low")) bat = 15; }
             ui_set_ip("192.168.1.42");
             ui_set_status(hhmm, true, true, true, "", bat < 0 ? 0 : bat, false, false);
             ui_tick_1s();

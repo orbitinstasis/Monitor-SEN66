@@ -454,6 +454,15 @@ static void panel_restart(void)
     xTaskCreate(panel_reboot_task, "reboot", 4096, NULL, 5, NULL); // room for an NVS write
 }
 
+// fork.9.1: the web panel's preview has ended
+static void web_brightness_restore(void)
+{
+    if (lvgl_port_lock(200)) {
+        ui_refresh_brightness();
+        lvgl_port_unlock();
+    }
+}
+
 // fork.9
 static void panel_clock_brightness_changed(uint8_t level)
 {
@@ -987,6 +996,18 @@ void app_main(void)
                      " sdkconfig and rebuild to get the smoother frozen one" : "no PSRAM");
         }
     }
+    // fork.9.1: say which LVGL allocator this build uses. With LVGL's own
+    // 64 KB pool, clock mode's big digits did not fit and the screen froze;
+    // ui.c then falls back to a smaller clock font.
+#if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
+    ESP_LOGW(TAG, "LVGL memory: built-in %d KB pool (old sdkconfig): delete sdkconfig and"
+                  " rebuild for the C heap; clock mode uses a smaller font until then",
+             (int)(LV_MEM_SIZE / 1024));
+#else
+    ESP_LOGI(TAG, "LVGL memory: C heap (PSRAM for blocks of 4 KB and more)");
+#endif
+    ESP_LOGI(TAG, "large text: %s, start-up view: %u", cfg->large_text ? "on" : "off",
+             (unsigned)cfg->default_page);
     // fork.9: the page (or clock mode) shown at boot
     if (cfg->default_page == SETTINGS_PAGE_CLOCK) ui_clock_show(true);
     else ui_goto_page(cfg->default_page); // ignored if that page is hidden
@@ -1001,6 +1022,7 @@ void app_main(void)
     webcfg_set_fan_clean(fanclean_request);
     webcfg_set_history(get_history_for_web);
     webcfg_set_diag(alarm_reason_get, gas_raw_get);
+    webcfg_set_brightness_restore(web_brightness_restore); // fork.9.1
     ha_mqtt_start();
 
     if (pmu_available()) {

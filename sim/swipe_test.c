@@ -70,7 +70,9 @@ int main(void){
   vdragy(233,260,120); run(400); printf("drag down from the middle: panel %d (expect 0)\n",ui_panel_is_open());
   vdragy(233,100,20); run(400); printf("short drag down from the top: panel %d (expect 0)\n",ui_panel_is_open());
   /* fork.9: finger tracking. Half-way and released: it springs back. */
-  vdragy(233,100,40); run(400); printf("drag down 40 px and release: panel %d (expect 0)\n",ui_panel_is_open());
+  vdragy(233,100,24); run(400); printf("drag down 24 px and release (springs back): panel %d (expect 0)\n",ui_panel_is_open());
+  vdragy(233,100,36); run(400); printf("drag down 36 px and release (opens): panel %d (expect 1)\n",ui_panel_is_open());
+  vdragy(233,330,-36); run(400); printf("drag the panel up 36 px (closes): panel %d (expect 0)\n",ui_panel_is_open());
   /* fork.9: clock mode */
   tapxy(233,81); run(300); printf("tap the clock: clock mode %d (expect 1)\n",ui_clock_is_on());
   tapxy(400,233); run(300); printf("tap in clock mode: clock mode %d (expect 0), page %d (expect 0)\n",ui_clock_is_on(),page());
@@ -86,6 +88,17 @@ int main(void){
   tapxy(233+112,233+90); run(300); printf("tap PM10: focus %d (expect 3)\n",ui_debug_pm_focus());
   tapxy(233,233-50); run(300); printf("tap the big PM2.5: focus %d (expect 1)\n",ui_debug_pm_focus());
   tap(20); run(300); tap(20); run(300);
+  /* fork.9.1: clock mode on battery goes black after 3 min, a tap brings it back */
+  { uint32_t idl; bool dim, idv;
+    tapxy(233,81); run(300); ui_set_on_battery(true);
+    for(int i=0;i<170;i++){run(1000);ui_tick_1s();} ui_idle_debug(&idl,&dim,&idv);
+    printf("clock mode on battery, 170 s: dimmed %d (expect 0)\n",dim);
+    for(int i=0;i<15;i++){run(1000);ui_tick_1s();} ui_idle_debug(&idl,&dim,&idv);
+    printf("clock mode on battery, 185 s: dimmed %d (expect 1)\n",dim);
+    tapxy(233,300); run(300); ui_tick_1s(); ui_idle_debug(&idl,&dim,&idv);
+    printf("tap: dimmed %d (expect 0), clock mode %d (expect 1)\n",dim,ui_clock_is_on());
+    ui_set_on_battery(false); tapxy(233,300); run(300);
+    printf("tap again: clock mode %d (expect 0)\n",ui_clock_is_on()); }
   ui_set_alarm(true,"x"); tap(440); run(600); printf("edge tap while the alarm rings: page %d (expect 0)\n",page()); ui_set_alarm(false,"");
   
   return 0; }

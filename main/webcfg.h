@@ -50,3 +50,8 @@ void webcfg_set_history(webcfg_history_fn fn);
 typedef void (*webcfg_reason_fn)(char *out, size_t len);
 typedef bool (*webcfg_gas_raw_fn)(uint16_t *voc, uint16_t *nox);
 void webcfg_set_diag(webcfg_reason_fn reason, webcfg_gas_raw_fn gas_raw);
+
+// fork.9.1: puts the screen back at the brightness of its current state
+// (normal, clock mode or dimmed) after a live preview from the panel, e.g.
+// the clock-mode brightness slider. Called from the server task.
+void webcfg_set_brightness_restore(void (*restore)(void));

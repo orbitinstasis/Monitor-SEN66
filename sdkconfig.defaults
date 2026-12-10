@@ -42,6 +42,13 @@ CONFIG_LV_FONT_MONTSERRAT_48=y
 # fork.9: lv_snapshot for the swipe-down panel's frozen blurred background.
 # An existing sdkconfig does not pick this up: delete it once and rebuild.
 CONFIG_LV_USE_SNAPSHOT=y
+# fork.9.1: LVGL allocates from the normal heap instead of its own fixed 64 KB
+# pool (a static array in internal RAM). With the pool, drawing clock mode's
+# 130 px digits needs an ~8 KB glyph buffer that the nearly full pool could
+# not give, and LVGL's failed-allocation assert is an endless loop: the
+# screen froze and the task watchdog fired. With the C heap, blocks of 4 KB
+# and more go to PSRAM (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL above).
+CONFIG_LV_USE_CLIB_MALLOC=y
 CONFIG_LV_USE_PERF_MONITOR=n
 
 # fork.4: dynamic frequency scaling (esp_pm_configure in app_main.c, 80-240 MHz,

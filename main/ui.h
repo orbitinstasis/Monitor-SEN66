@@ -121,6 +121,9 @@ void ui_panel_set_open(int view);
 // at boot (default page); a tap anywhere returns to the page underneath. It
 // never dims: it stays at clock_brightness until closed.
 void ui_clock_show(bool on);
+// fork.9.1: re-applies the brightness of the current state (normal, clock
+// mode, or dimmed), e.g. after a preview from the web panel.
+void ui_refresh_brightness(void);
 bool ui_clock_is_on(void);
 // Date for clock mode, from struct tm: wday 0 = Sunday, mon 0 = January.
 // Call with mday 0 while the clock is not set (shows no date).

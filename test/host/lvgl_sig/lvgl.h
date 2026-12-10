@@ -94,3 +94,9 @@ typedef struct { int32_t x1, y1, x2, y2; } lv_area_t;
 void lv_chart_refresh(lv_obj_t*); void lv_chart_set_series_color(lv_obj_t*,lv_chart_series_t*,lv_color_t);
 void *lv_event_get_target(lv_event_t*); lv_obj_t *lv_image_create(lv_obj_t*);
 void lv_obj_get_coords(const lv_obj_t*,lv_area_t*); void lv_obj_set_pos(lv_obj_t*,int32_t,int32_t);
+/* fork.9.1 */
+#define LV_STDLIB_BUILTIN 0
+#define LV_STDLIB_CLIB 1
+#ifndef LV_USE_STDLIB_MALLOC
+#define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB
+#endif

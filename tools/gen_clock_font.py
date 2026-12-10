@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Generates main/fonts/font_clock_big.c: Montserrat Medium digits and ':' at
-a large size for the clock mode (fork.9).
+a large size for the clock mode (fork.9; "-", "." and "/" added in fork.9.1).
 
 Why a generator: LVGL only ships Montserrat up to 48 px, and lv_font_conv
 (the official converter) needs npm and the network. This uses Pillow with
 FreeType instead and writes the same lv_font_fmt_txt structures LVGL's own
 font files use (4 bpp, glyph bitmaps packed continuously with no row padding,
-one FORMAT0_TINY cmap for U+0030..U+003A).
+one FORMAT0_TINY cmap for U+002D..U+003A).
 
 Digits are made TABULAR: every digit gets the widest digit's advance and is
 centred in it, so the time does not shift sideways when a minute changes
@@ -23,7 +23,7 @@ from PIL import Image, ImageDraw, ImageFont
 ttf = sys.argv[1]
 size = int(sys.argv[2]) if len(sys.argv) > 2 else 130
 name = "font_clock_big"
-chars = [chr(c) for c in range(0x30, 0x3B)]  # 0-9 and ':'
+chars = [chr(c) for c in range(0x2D, 0x3B)]  # - . / 0-9 : (fork.9.1: "-" for "--:--")
 
 font = ImageFont.truetype(ttf, size)
 ascent, descent = font.getmetrics()
@@ -32,6 +32,9 @@ digit_adv = max(font.getlength(c) for c in "0123456789")
 bitmap = bytearray()
 dscs = []
 for ch in chars:
+    if ch == "/":  # in the range only to keep it contiguous; it would hang
+        dscs.append(dict(idx=len(bitmap), adv=0, w=0, h=0, ox=0, oy=0, ch=ch))  # below the line box
+        continue
     x0, y0, x1, y1 = font.getbbox(ch, anchor="ls")  # baseline-relative, y up is negative
     w, h = x1 - x0, y1 - y0
     adv = digit_adv if ch.isdigit() else font.getlength(ch)
@@ -72,7 +75,7 @@ for d in dscs:
 out.append("};\n\n")
 out.append("static const lv_font_fmt_txt_cmap_t cmaps[] = {\n"
            "    {\n"
-           "        .range_start = 0x30, .range_length = %d, .glyph_id_start = 1,\n"
+           "        .range_start = 0x2D, .range_length = %d, .glyph_id_start = 1,\n"
            "        .unicode_list = NULL, .glyph_id_ofs_list = NULL, .list_length = 0,\n"
            "        .type = LV_FONT_FMT_TXT_CMAP_FORMAT0_TINY\n"
            "    }\n"
