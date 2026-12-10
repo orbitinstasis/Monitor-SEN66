@@ -14,6 +14,7 @@ idf_component_register(
         "fonts/font_de_22.c"
         "fonts/font_de_28.c"
         "fonts/font_de_48.c"
+        "fonts/font_clock_36.c"
         "net.c"
         "pmu_axp2101.c"
         "sound.c"

@@ -266,7 +266,7 @@ static esp_err_t panel_init(esp_lcd_panel_handle_t *out_panel)
     // calling it here is useless, the port overwrites it when adding the
     // display.
     panel_clear_gram(*out_panel);
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_set_gap(*out_panel, 0, 0), TAG, "gap");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_set_gap(*out_panel, BOARD_LCD_X_GAP, BOARD_LCD_Y_GAP), TAG, "gap");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(*out_panel, true), TAG, "disp on");
     return ESP_OK;
 }

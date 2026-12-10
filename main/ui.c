@@ -19,8 +19,10 @@
 // the time and network status; now those go INSIDE the ring, so the arc can go
 // almost to the edge. fork.7: 380 -> 448 (owner, 10-12-2026: the case does not
 // cover the glass, and at 380 the 430 px charts poked out past the ends of
-// the arc). 448 leaves 9 px to the 466 px glass; keep it even (2 px rule).
-#define RING_D 448
+// the arc). fork.7.1: 448 -> 460, once the 6 px panel offset was fixed (the
+// pages sat off-centre, so 448 looked both small and lopsided). 460 leaves
+// 3 px to the 466 px glass; keep it even (2 px rule).
+#define RING_D 460
 
 // fork.7: charts on the ring pages are 340 px wide (were 430). The chart band
 // is y = +55..+145; at y = +145 the arc's outer edge (radius 224) is
@@ -148,6 +150,10 @@ static lv_obj_t *plain(lv_obj_t *parent)
     lv_obj_t *o = lv_obj_create(parent);
     lv_obj_remove_style_all(o);
     lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    // fork.7.1: not clickable, so presses fall through to the page. A press on
+    // a clickable child never reached on_tile_pressed, the swipe distance was
+    // measured from a stale point and short swipes snapped back ("sometimes").
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
     return o;
 }
 
@@ -270,6 +276,7 @@ static void chart_create(lv_obj_t **out_chart, lv_chart_series_t **out_ser,
                          lv_obj_t *parent, int w, int h, uint32_t color)
 {
     lv_obj_t *c = lv_chart_create(parent);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_CLICKABLE); // fork.7.1: see plain()
     lv_obj_set_size(c, w, h);
     lv_chart_set_type(c, LV_CHART_TYPE_LINE);
     lv_chart_set_point_count(c, CHART_POINTS);
@@ -589,14 +596,17 @@ static void build_chrome(lv_obj_t *scr)
     // fork.7: the clock at 16 px was "so small it's basically useless"
     // (owner): 28 px, a little higher. The ring at 448 leaves ~120 px of
     // half-width at its top edge (-166), plenty for "00:00".
-    s_status_time = make_label(scr, &ui_font_28, 0xe2e8f0);
-    lv_obj_align(s_status_time, LV_ALIGN_CENTER, 0, -150);
+    // fork.7.1: 28 -> 36 px ("can be a bit bigger"). Line height 40, so it
+    // spans about -172..-132; the ring's inner edge is still ~118 px from the
+    // centre line at -172, and "00:00" is ~100 px wide.
+    s_status_time = make_label(scr, &font_clock_36, 0xe2e8f0);
+    lv_obj_align(s_status_time, LV_ALIGN_CENTER, 0, -152);
 
     // fork.7: the network line is empty while everything is fine and shows a
     // red "no wifi" / "no mqtt" only when something is down (owner: the full
     // status moves to the swipe-down panel). Just under the bigger clock.
     s_status_net = make_label(scr, &ui_font_14, 0xef4444);
-    lv_obj_align(s_status_net, LV_ALIGN_CENTER, 0, -122); // clear of the clock (to -133) and the page captions (from -110)
+    lv_obj_align(s_status_net, LV_ALIGN_CENTER, 0, -122); // clear of the clock (to -132) and the page captions (from -110)
 
     // The battery goes at the bottom, in the gap the ring leaves free: there
     // it does not get in the way of any page and can be seen at a glance.
@@ -670,9 +680,24 @@ static void on_activity(lv_event_t *e)
 //   or next page, wrapping round. Ignored when the tap was the one that woke
 //   the screen, opened it from the idle view, or while the alarm rings (that
 //   tap silences it instead).
-#define SWIPE_ANIM_MS 180
+// fork.7.1 (owner, 10-12-2026): swipes still felt ~0.4 s against ~0.2 s for
+// edge taps, and some short swipes still did not move. Both go through the
+// same animation, so the extra time is before it starts (finger tracking,
+// release). The animation is cut to 120 ms, and UI_SWIPE_LOG prints the real
+// numbers to the serial monitor so the next change is measured, not guessed.
+// Swipes that start more vertical than horizontal never become an LVGL
+// scroll at all (it locks the direction after 10 px), so nothing moved: those
+// arrive as CLICKED and are handled there when clearly sideways.
+#define SWIPE_ANIM_MS 120
 #define SWIPE_MIN_PX  35
 #define EDGE_TAP_W    70
+#define TAP_MAX_MOVE  20   // more than this is not a tap
+#ifndef UI_SWIPE_LOG
+#define UI_SWIPE_LOG  1
+#endif
+
+static uint32_t s_t_release;   // lv_tick at finger release (0 = none)
+static uint32_t s_t_anim;      // lv_tick when the page animation started
 
 static lv_point_t s_press_pt;
 static bool s_press_ignored;   // the press woke the screen / idle view / alarm
@@ -694,11 +719,45 @@ static void on_tile_clicked(lv_event_t *e)
     if (!in) return;
     lv_point_t p;
     lv_indev_get_point(in, &p);
+    const int dx = p.x - s_press_pt.x, dy = p.y - s_press_pt.y;
+    const int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
     int col;
-    if (p.x < EDGE_TAP_W) col = (s_cur_col + s_cols - 1) % s_cols;
-    else if (p.x >= SCR_W - EDGE_TAP_W) col = (s_cur_col + 1) % s_cols;
-    else return;
+    if (adx >= SWIPE_MIN_PX && adx > ady) {
+        // A sideways swipe LVGL did not take as a scroll: no wrap, like swipes.
+        col = s_cur_col + (dx < 0 ? 1 : -1);
+        if (col < 0 || col >= s_cols) return;
+    } else if (adx <= TAP_MAX_MOVE && ady <= TAP_MAX_MOVE) {
+        if (p.x < EDGE_TAP_W) col = (s_cur_col + s_cols - 1) % s_cols;
+        else if (p.x >= SCR_W - EDGE_TAP_W) col = (s_cur_col + 1) % s_cols;
+        else return;
+    } else {
+        return; // vertical drag: reserved for the swipe-down panel
+    }
+    s_t_release = lv_tick_get();
     lv_tileview_set_tile_by_index(s_tv, (uint32_t)col, 0, LV_ANIM_ON);
+}
+
+static void on_throw_begin(lv_event_t *e)
+{
+    (void)e;
+    s_t_release = lv_tick_get();
+}
+
+static void on_scroll_end(lv_event_t *e)
+{
+    // LVGL also sends SCROLL_END (with the indev as param) the moment the
+    // finger's throw hands over to the snap animation; only the animation's
+    // own end (param NULL) is the page actually arriving.
+    if (lv_event_get_param(e)) return;
+#if UI_SWIPE_LOG
+    if (s_t_release && s_t_anim) {
+        const uint32_t now = lv_tick_get();
+        printf("ui: page change: release->anim %u ms, anim %u ms, total %u ms\n",
+               (unsigned)(s_t_anim - s_t_release), (unsigned)(now - s_t_anim),
+               (unsigned)(now - s_t_release));
+    }
+#endif
+    s_t_release = s_t_anim = 0;
 }
 
 static void on_scroll_begin(lv_event_t *e)
@@ -706,6 +765,7 @@ static void on_scroll_begin(lv_event_t *e)
     lv_anim_t *a = lv_event_get_param(e);
     if (!a) return; // a finger drag, not an animation
     lv_anim_set_duration(a, SWIPE_ANIM_MS);
+    s_t_anim = lv_tick_get();
 
     lv_indev_t *in = lv_indev_active();
     if (!in || lv_indev_get_state(in) != LV_INDEV_STATE_RELEASED) return;
@@ -746,6 +806,8 @@ void ui_init(air_history_t *hist, const ui_config_t *cfg,
     lv_obj_set_scrollbar_mode(s_tv, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_event_cb(s_tv, on_tile_change, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(s_tv, on_scroll_begin, LV_EVENT_SCROLL_BEGIN, NULL); // fork.7
+    lv_obj_add_event_cb(s_tv, on_throw_begin, LV_EVENT_SCROLL_THROW_BEGIN, NULL); // fork.7.1
+    lv_obj_add_event_cb(s_tv, on_scroll_end, LV_EVENT_SCROLL_END, NULL);          // fork.7.1
 
     // Only enabled pages are created, in their natural order. Changing the
     // mask requires a restart (the web server restarts on save).

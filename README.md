@@ -803,6 +803,45 @@ at version **1.7.3** (`main/version.h`), taken as a source snapshot (ZIP, no
 git history) in December 2026. To see exactly what this fork changed, diff
 against upstream 1.7.3.
 
+### [1.7.3-fork.7.1] - 2026-12-10
+
+Fixes from the fork.7 device test. Checked on the PC (host tests, headless
+renders, scripted swipe test with three new cases); not yet flashed.
+
+#### Fixed
+- **Every page sat off-centre** (owner: ~0.5 mm from the left edge, ~2 mm
+  from the right). The CO5300's memory is 480 px wide and the visible 466
+  start at column 6, but the code set a column offset of 0, so everything was
+  drawn 6 px to the left. Now 6, the value in Waveshare's own board package
+  for this panel. Files: `main/board.h` (`BOARD_LCD_X_GAP`/`Y_GAP`),
+  `main/display.c`.
+- **Short swipes sometimes snapped back.** Charts and the plain container
+  objects were clickable (LVGL's default), so a press that landed on one never
+  reached the page's press handler; the swipe distance was then measured from
+  an old point and the "count short swipes" rule did not fire. They are no
+  longer clickable. Reproduced in `swipe_test` before the fix. Files:
+  `main/ui.c` (`plain()`, `chart_create()`), `sim/swipe_test.c`.
+
+#### Changed
+- **Bigger ring:** 448 -> 460 px (3 px from the edge of the glass), now that
+  it is centred. File: `main/ui.c` (`RING_D`).
+- **Page animation 180 -> 120 ms** for swipes and edge taps. Swipes and taps
+  already used the same animation, so the extra time felt on swipes happens
+  before it starts; the serial monitor now prints
+  `ui: page change: release->anim N ms, anim N ms, total N ms` after each page
+  change so the next tweak can be measured (`UI_SWIPE_LOG` in `main/ui.c`).
+- **Clock 28 -> 36 px**, at -152. LVGL's Montserrat 36 is copied into
+  `main/fonts/font_clock_36.c` (renamed symbol, guard removed) rather than
+  enabled in Kconfig, because `sdkconfig` is not in the repo and a new default
+  would not reach existing builds. About 57 KB of flash. Files:
+  `main/fonts/font_clock_36.c` (new), `main/fonts/fonts.h`,
+  `main/CMakeLists.txt`, `sim/CMakeLists.txt`, `sim/build_headless.sh`.
+- A clearly sideways drag that LVGL did not turn into a scroll now changes
+  page from the CLICKED handler, and vertical drags never change page (kept
+  free for the swipe-down panel). In testing LVGL already handled diagonal
+  starts, so this is a safety net, not the fix. File: `main/ui.c`.
+- `APP_VERSION` is `1.7.3-fork.7.1`.
+
 ### [1.7.3-fork.7] - 2026-12-10
 
 Screen layout and feel, plus the findings from the fork.6 device test.

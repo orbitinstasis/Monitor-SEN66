@@ -10,6 +10,13 @@
 // AMOLED CO5300, QSPI, 466x466 round
 #define BOARD_LCD_H_RES        466
 #define BOARD_LCD_V_RES        466
+// fork.7.1: the CO5300's memory is 480 px wide and the visible 466 start at
+// column 6. With a gap of 0 every page sat 6 px to the left (owner measured
+// ~0.5 mm left, ~2 mm right). 6 is the column offset in Waveshare's own board
+// package for this panel. Only checked at BOARD_LCD_ROTATION 0: with a
+// mirrored rotation the offset would land on the other side (480-466-6 = 8).
+#define BOARD_LCD_X_GAP        6
+#define BOARD_LCD_Y_GAP        0
 #define BOARD_LCD_QSPI_HOST    SPI2_HOST
 #define BOARD_LCD_PIN_PCLK     38
 #define BOARD_LCD_PIN_DATA0    4

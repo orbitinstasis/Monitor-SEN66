@@ -680,8 +680,18 @@ sending it. LVGL's `lv_snapshot` of the screen never includes the top layer.
   `sim/build_headless/swipe_test` checks the swipe/tap logic headlessly.
 - fork.7 = screen layout and feel: ring 448 + 340 px charts + wider PM minis,
   faster page animation + short swipes count, TE sync (tearing), edge taps.
+- fork.7.1 (done, 10-12-2026) = fork.7 test fixes: 6 px panel column offset
+  (pages were off-centre), ring 460, clickable charts/containers swallowed
+  presses (short swipes snapped back), 120 ms page animation + serial timing
+  log, 36 px clock.
 - fork.8 = swipe-down panel (brightness, units/large-text toggles, snooze,
-  WiFi/sensor/battery/Tapo, restart).
+  WiFi/sensor/battery/Tapo, restart) **plus an About button** (owner,
+  10-12-2026): project name, fork URL github.com/orbitinstasis/Monitor-SEN66,
+  upstream credit (socquique/Monitor-SEN66), year, version, and the licence
+  (PolyForm Noncommercial 1.0.0, whose "Required Notice" lines must be kept).
+  The same About text as a footer at the bottom of the web page.
+  Still open after fork.7.1: owner felt swipes ~0.4 s vs ~0.2 s for edge taps;
+  ask for the `ui: page change` serial lines before changing more.
 - fork.9 = PM chart focus, large text, help bubbles, default page, web
   history multi-metric.
 - then the setup screen + WPA2 setup AP; then Bambu phases 1-3.
@@ -1062,6 +1072,11 @@ this file and the README changelog.
 
 - Flush windows must be **aligned to 2 px** or the AMOLED paints green lines
   at the edges (`round_area_cb` in `display.c`).
+- **Column offset 6** (`BOARD_LCD_X_GAP`, fork.7.1): with 0, every page sat
+  6 px left of centre. Measured by the owner as ~0.5 mm vs ~2 mm margins.
+- **Children of a tile must not be clickable** unless they handle taps: a
+  press on a clickable child never reaches the tile's PRESSED/CLICKED
+  handlers (fork.7.1, short swipes snapping back).
 - At boot you must **sweep the full 480×480 GRAM to black**: the panel memory
   is larger than the 466 visible pixels and `set_gap` does not cover every case.
 - **Usable radius**: `RING_D` is 380, and the time and network status go

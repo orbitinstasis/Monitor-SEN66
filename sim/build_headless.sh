@@ -31,7 +31,7 @@ done | CF="$CF" L="$L" B="$B" xargs -r -P "$(nproc)" -n 1 \
     sh -c 'gcc $CF -c "$L/$1" -o "$B/obj/$(echo "$1" | tr / _).o"' _
 M="$ROOT/main"
 gcc $CF -I"$M" -I"$M/fonts" "$B/sim_main.c" "$M/air.c" "$M/history.c" "$M/ui.c" "$M/i18n.c" \
-    "$M/fonts/fonts.c" "$M"/fonts/font_de_*.c "$B"/obj/*.o -lm -o "$B/sen66_sim"
+    "$M/fonts/fonts.c" "$M"/fonts/font_de_*.c "$M/fonts/font_clock_36.c" "$B"/obj/*.o -lm -o "$B/sen66_sim"
 gcc $CF -I"$M" -I"$M/fonts" "$HERE/swipe_test.c" "$M/air.c" "$M/history.c" "$M/ui.c" "$M/i18n.c" \
-    "$M/fonts/fonts.c" "$M"/fonts/font_de_*.c "$B"/obj/*.o -lm -o "$B/swipe_test"
+    "$M/fonts/fonts.c" "$M"/fonts/font_de_*.c "$M/fonts/font_clock_36.c" "$B"/obj/*.o -lm -o "$B/swipe_test"
 echo "built $B/sen66_sim and $B/swipe_test"

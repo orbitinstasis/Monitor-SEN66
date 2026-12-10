@@ -11,7 +11,7 @@ typedef enum { LV_CHART_AXIS_PRIMARY_Y=0, LV_CHART_AXIS_SECONDARY_Y=1 } lv_chart
 typedef enum { LV_CHART_TYPE_LINE=1 } lv_chart_type_t; typedef enum { LV_CHART_UPDATE_MODE_SHIFT=0 } lv_chart_update_mode_t;
 typedef enum { LV_ALIGN_CENTER=9, LV_ALIGN_BOTTOM_MID=5, LV_ALIGN_OUT_BOTTOM_MID=15 } lv_align_t;
 typedef enum { LV_ANIM_OFF=0, LV_ANIM_ON=1 } lv_anim_enable_t; typedef enum { LV_DIR_HOR=3 } lv_dir_t;
-typedef enum { LV_EVENT_PRESSED=1, LV_EVENT_CLICKED=7, LV_EVENT_SCROLL_BEGIN=10, LV_EVENT_VALUE_CHANGED=35 } lv_event_code_t;
+typedef enum { LV_EVENT_PRESSED=1, LV_EVENT_CLICKED=7, LV_EVENT_SCROLL_BEGIN=10, LV_EVENT_SCROLL_END=11, LV_EVENT_SCROLL_THROW_BEGIN=12, LV_EVENT_VALUE_CHANGED=35 } lv_event_code_t;
 typedef enum { LV_OBJ_FLAG_HIDDEN=1, LV_OBJ_FLAG_CLICKABLE=2, LV_OBJ_FLAG_SCROLLABLE=16 } lv_obj_flag_t;
 typedef enum { LV_SCROLLBAR_MODE_OFF=0 } lv_scrollbar_mode_t; typedef enum { LV_TEXT_ALIGN_CENTER=2 } lv_text_align_t;
 #define LV_PART_MAIN 0x000000u
@@ -69,3 +69,4 @@ void lv_anim_set_duration(lv_anim_t*,uint32_t);
 void *lv_event_get_param(lv_event_t*);
 lv_obj_t *lv_screen_active(void); lv_obj_t *lv_tileview_add_tile(lv_obj_t*,uint8_t,uint8_t,lv_dir_t); lv_obj_t *lv_tileview_create(lv_obj_t*);
 lv_obj_t *lv_tileview_get_tile_active(lv_obj_t*); void lv_tileview_set_tile_by_index(lv_obj_t*,uint32_t,uint32_t,lv_anim_enable_t);
+uint32_t lv_tick_get(void);

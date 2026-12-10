@@ -21,6 +21,14 @@ static int scrollx(void){return lv_obj_get_scroll_x(lv_obj_get_child(lv_screen_a
 // drag from x0 to x1 in `steps` frames of 16 ms, then release
 static void swipe(int x0,int x1,int steps){P.x=x0;P.y=233;PR=true;run(32);
   for(int i=1;i<=steps;i++){P.x=x0+(x1-x0)*i/steps;run(16);} PR=false; run(5);}
+// fork.7.1: starts 40 px straight down, then goes sideways
+static void diag(int x0,int x1,int steps){P.x=x0;P.y=233;PR=true;run(32);
+  P.y=253;run(16);P.y=273;run(16); for(int i=1;i<=steps;i++){P.x=x0+(x1-x0)*i/steps;P.y=273+i;run(16);} PR=false; run(5);}
+// vertical drag (future swipe-down panel): must not change page
+static void vdrag(int x){P.x=x;P.y=150;PR=true;run(32);for(int i=1;i<=8;i++){P.y=150+i*20;run(16);}PR=false;run(5);}
+// fork.7.1: same as swipe() but at a given height (y=333 is the chart band)
+static void swipey(int x0,int x1,int y,int steps){P.x=x0;P.y=y;PR=true;run(32);
+  for(int i=1;i<=steps;i++){P.x=x0+(x1-x0)*i/steps;run(16);} PR=false; run(5);}
 static void tap(int x){P.x=x;P.y=233;PR=true;run(60);PR=false;run(10);}
 int main(void){
   lv_init(); lv_tick_set_cb(tick); ui_fonts_init();
@@ -42,6 +50,14 @@ int main(void){
   tap(20); run(600); tap(20); run(600); printf("left edge x2 from 1 (wraps): page %d (expect 4)\n",page());
   tap(440); run(600); printf("right edge from last (wraps): page %d (expect 0)\n",page());
   swipe(150,250,4); run(600); printf("swipe right on first page (no wrap): page %d (expect 0)\n",page());
+  diag(300,220,6); run(600); printf("swipe starting vertically, then 80 px left: page %d (expect 1)\n",page());
+  vdrag(233); run(600); printf("vertical drag: page %d (expect 1)\n",page());
+  vdrag(30); run(600); printf("vertical drag at left edge: page %d (expect 1)\n",page());
+  swipe(150,250,4); run(600);
+  swipe(300,240,15); run(600); /* to page 1 (CO2, has a chart) */
+  tap(233); run(300); swipey(300,240,333,15); run(600); printf("60px slow swipe on the chart band: page %d (expect 2)\n",page());
+  tap(233); run(300); swipey(150,200,333,3); run(600); printf("50px swipe right on the chart band: page %d (expect 1)\n",page());
+  swipe(150,250,4); run(600);
   ui_set_alarm(true,"x"); tap(440); run(600); printf("edge tap while the alarm rings: page %d (expect 0)\n",page()); ui_set_alarm(false,"");
   
   return 0; }
