@@ -340,6 +340,29 @@ static void alarm_check(const air_sample_t *s)
         ESP_LOGI(TAG, "VOC rise settled (now %.0f): re-armed", voc_v);
     }
 
+    // fork.9 (owner, after the fork.8 test): a rule that tripped during a
+    // snooze or the quiet period after a silence stays latched until it drops
+    // below its re-arm level, so when the snooze or quiet period ended with
+    // the air still bad, nothing rang. Now it rings once more at that moment.
+    // Threshold rules only: the VOC jump alert is a one-off by nature.
+    static bool was_held;
+    const bool held = sound_snooze_left_s() > 0 || sound_quiet_left_s() > 0;
+    const bool held_ended = was_held && !held;
+    was_held = held;
+    if (held_ended && !alert && any_active && !sound_ringing()) {
+        for (int i = 0; i < AIR_METRIC_COUNT; i++) {
+            if (!hyst[i].active) continue;
+            trig_m = (air_metric_t)i;
+            trig_v = s->v[i];
+            break;
+        }
+        ESP_LOGW(TAG, "snooze/quiet period over with %d alert(s) still active: reminder ring",
+                 n_active);
+        sound_ring_start();
+        alarm_set_reason(trig_m, trig_v, false, n_active - 1);
+        return;
+    }
+
     if (alert) {
         const uint32_t snoozed = sound_snooze_left_s();
         const uint32_t quiet = sound_quiet_left_s();
@@ -429,6 +452,24 @@ static void panel_restart(void)
 {
     ESP_LOGW(TAG, "panel: restart requested");
     xTaskCreate(panel_reboot_task, "reboot", 4096, NULL, 5, NULL); // room for an NVS write
+}
+
+// fork.9
+static void panel_clock_brightness_changed(uint8_t level)
+{
+    settings_get()->clock_brightness = level;
+    settings_sanitize_display(settings_get());
+    panel_save_request();
+}
+
+static void panel_large_text_changed(bool large)
+{
+    // Every page is built with the text size, so it applies on a restart;
+    // panel_reboot_task saves the pending change first.
+    ESP_LOGI(TAG, "panel: large text %s, restarting", large ? "on" : "off");
+    settings_get()->large_text = large;
+    panel_save_request();
+    panel_restart();
 }
 
 static bool recal_request(uint16_t ppm)
@@ -761,6 +802,9 @@ static void ui_timer_cb(lv_timer_t *t)
         struct tm lt;
         localtime_r(&now, &lt);
         strftime(time_str, sizeof(time_str), "%H:%M", &lt);
+        ui_set_date(lt.tm_wday, lt.tm_mday, lt.tm_mon, lt.tm_year + 1900); // fork.9 clock mode
+    } else {
+        ui_set_date(0, 0, 0, 0); // no trustworthy date yet
     }
 
     char msg[48];
@@ -914,16 +958,38 @@ void app_main(void)
         .night_brightness = cfg->night_brightness,
         .screen_timeout_s = cfg->screen_timeout_s,
         .brightness_min = cfg->brightness_min,
+        .clock_brightness = cfg->clock_brightness,
+        .large_text = cfg->large_text,
     };
     const ui_panel_cb_t panel_cb = {
         .brightness_changed = panel_brightness_changed,
         .units_changed = panel_units_changed,
         .snooze = panel_snooze,
         .restart = panel_restart,
+        .clock_brightness_changed = panel_clock_brightness_changed,
+        .large_text_changed = panel_large_text_changed,
     };
     lvgl_port_lock(0);
     ui_init(s_hist, &uicfg, display_set_brightness);
     ui_set_panel_callbacks(&panel_cb);
+    // fork.9: frozen blurred background for the swipe-down panel (~470 KB of
+    // PSRAM). Needs LV_USE_SNAPSHOT, which sdkconfig.defaults enables; an
+    // sdkconfig generated before fork.9 does not have it until it is deleted
+    // and regenerated, and then the panel uses the live blur instead.
+    {
+        const size_t bd_len = ui_backdrop_bytes();
+        void *bd = heap_caps_malloc(bd_len, MALLOC_CAP_SPIRAM);
+        if (bd && ui_set_backdrop_buffer(bd, bd_len)) {
+            ESP_LOGI(TAG, "panel backdrop: frozen picture (%u KB PSRAM)", (unsigned)(bd_len / 1024));
+        } else {
+            free(bd);
+            ESP_LOGW(TAG, "panel backdrop: live blur (%s)", bd ? "LV_USE_SNAPSHOT is off: delete"
+                     " sdkconfig and rebuild to get the smoother frozen one" : "no PSRAM");
+        }
+    }
+    // fork.9: the page (or clock mode) shown at boot
+    if (cfg->default_page == SETTINGS_PAGE_CLOCK) ui_clock_show(true);
+    else ui_goto_page(cfg->default_page); // ignored if that page is hidden
     lv_timer_create(ui_timer_cb, 1000, NULL);
     lvgl_port_unlock();
 

@@ -701,6 +701,44 @@ sending it. LVGL's `lv_snapshot` of the screen never includes the top layer.
   until it drops below Re-arm). Owner said that is fine; I suggested a
   reminder ring when a snooze/quiet period ends with a rule still active, as
   an option. Not implemented.
+- fork.8.1 device test (10-12-2026): passed (battery test skipped, no
+  battery fitted). Owner: slide is choppier with blur but acceptable; asked
+  whether the blur is live or a frozen image (it is LIVE: every frame while
+  the panel moves or its content changes). Phone-style finger tracking of the
+  panel: "over engineered" unless easy.
+- **Requested for the next major fork (fork.9), owner 10-12-2026:**
+  (a) the snooze/quiet-end reminder ring (ring once when a snooze or quiet
+  period ends and a threshold rule is still active);
+  (b) **clock mode**: tapping the clock opens a full-screen clock, the time
+  almost the full screen width, a smaller full-date subtitle, temperature and
+  humidity in a big font, and CO2, PM2.5 and VOC smaller on a lower line;
+  tapping anywhere returns to the previous page. Only Montserrat <= 48 px is
+  compiled in, so the big digits need a generated digits-only font (PIL with
+  FreeType + LVGL's scripts/built_in_font/Montserrat-Medium.ttf is available
+  in the sandbox; lv_font_conv is not, no network).
+  Owner asked to see the plan for fork.9 and the remaining feature list
+  BEFORE it is built. Plan shown 10-12-2026; owner's answers: frozen blur +
+  finger tracking yes (he deletes sdkconfig once); no idle-noise setting
+  ("we don't deal with noise at all anymore"); large text, help bubbles and
+  web PM overlay go INTO fork.9 (no fork.10 split); clock mode never dims,
+  with its own clock brightness slider in the panel and web page.
+- **fork.9 (done 10-12-2026, not yet flashed):** clock mode, reminder ring,
+  frozen panel backdrop + finger tracking, PM chart focus, default page
+  (incl. clock), large text (restart to apply), web "?" help (`AB` table,
+  shared with the alarm table) and web PM history overlay. See the README
+  changelog. Key facts for the next person:
+  - `ui_backdrop_bytes()` ~470 KB, PSRAM buffer from app_main; needs
+    `LV_USE_SNAPSHOT` (sdkconfig.defaults has it; old sdkconfigs do not, so
+    the owner must delete sdkconfig once). Boot log line "panel backdrop:".
+  - Clock font: `tools/gen_clock_font.py` (Pillow + FreeType, LVGL's
+    Montserrat-Medium.ttf). Tabular digits, tight line box (98 px).
+  - PM series slot 0 is drawn on top (lv_chart draws last-to-first).
+  - All page children stay non-clickable; taps are hit-tested in
+    `on_tile_clicked` (clock label, PM values, edges) in that order.
+  - Still open from the original panel spec (fork.8 built a reduced panel):
+    dimmed-brightness slider, Dim-after stepper, 1-min auto-close, last fan
+    clean + Clean fan now, battery voltage, uptime, Tapo state (background
+    check), opening the panel silences a ringing alarm.
 - Original fork.8 plan: swipe-down panel (brightness, units/large-text toggles, snooze,
   WiFi/sensor/battery/Tapo, restart) **plus an About button** (owner,
   10-12-2026): project name, fork URL github.com/orbitinstasis/Monitor-SEN66,

@@ -1,5 +1,6 @@
 #include "i18n.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static lang_t s_lang = LANG_EN;
@@ -56,6 +57,10 @@ static const char *const TBL[STR_COUNT][LANG_COUNT] = {
     [STR_P_NO_BATTERY]   = {"no (USB)", "none (USB)", "keiner (USB)"},
     [STR_P_BASED_ON]     = {"Basado en Monitor-SEN66 de socquique", "Based on Monitor-SEN66 by socquique", "Basiert auf Monitor-SEN66 von socquique"},
     [STR_P_LICENCE]      = {"Licencia", "Licence", "Lizenz"},
+    [STR_P_CLOCK_BRIGHT] = {"Brillo del reloj", "Clock brightness", "Uhr-Helligkeit"},
+    [STR_P_TEXT_NORMAL]  = {"Texto: normal", "Text: normal", "Text: normal"},
+    [STR_P_TEXT_LARGE]   = {"Texto: grande", "Text: large", "Text: groß"},
+    [STR_P_TEXT_RESTART] = {"Toca: reinicia", "Tap: restarts", "Tippen: Neustart"},
 };
 
 // The five levels. In German "MÄSSIG" has an umlaut and is the correct word:
@@ -121,4 +126,35 @@ const char *i18n_metric(air_metric_t m)
 {
     if (m < 0 || m >= AIR_METRIC_COUNT) return "?";
     return METRICAS[m][s_lang];
+}
+
+// fork.9: day and month names for clock mode. Spanish without accents
+// (Miercoles, Sabado) because the fonts have none; German keeps its umlaut
+// (März), which the fallback font provides.
+static const char *const DIAS[7][LANG_COUNT] = {
+    {"Domingo", "Sunday", "Sonntag"},     {"Lunes", "Monday", "Montag"},
+    {"Martes", "Tuesday", "Dienstag"},    {"Miercoles", "Wednesday", "Mittwoch"},
+    {"Jueves", "Thursday", "Donnerstag"}, {"Viernes", "Friday", "Freitag"},
+    {"Sabado", "Saturday", "Samstag"},
+};
+static const char *const MESES[12][LANG_COUNT] = {
+    {"enero", "January", "Januar"},     {"febrero", "February", "Februar"},
+    {"marzo", "March", "März"},         {"abril", "April", "April"},
+    {"mayo", "May", "Mai"},             {"junio", "June", "Juni"},
+    {"julio", "July", "Juli"},          {"agosto", "August", "August"},
+    {"septiembre", "September", "September"}, {"octubre", "October", "Oktober"},
+    {"noviembre", "November", "November"},    {"diciembre", "December", "Dezember"},
+};
+
+void i18n_format_date(char *buf, unsigned len, int wday, int mday, int mon, int year)
+{
+    if (!buf || !len) return;
+    buf[0] = '\0';
+    if (wday < 0 || wday > 6 || mon < 0 || mon > 11 || mday < 1 || mday > 31) return;
+    const char *d = DIAS[wday][s_lang], *m = MESES[mon][s_lang];
+    switch (s_lang) {
+    case LANG_ES: snprintf(buf, len, "%s %d de %s de %d", d, mday, m, year); break;
+    case LANG_DE: snprintf(buf, len, "%s, %d. %s %d", d, mday, m, year); break;
+    default:      snprintf(buf, len, "%s %d %s %d", d, mday, m, year); break;
+    }
 }

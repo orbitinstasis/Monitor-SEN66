@@ -39,6 +39,9 @@ CONFIG_LV_FONT_MONTSERRAT_16=y
 CONFIG_LV_FONT_MONTSERRAT_22=y
 CONFIG_LV_FONT_MONTSERRAT_28=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
+# fork.9: lv_snapshot for the swipe-down panel's frozen blurred background.
+# An existing sdkconfig does not pick this up: delete it once and rebuild.
+CONFIG_LV_USE_SNAPSHOT=y
 CONFIG_LV_USE_PERF_MONITOR=n
 
 # fork.4: dynamic frequency scaling (esp_pm_configure in app_main.c, 80-240 MHz,

@@ -124,7 +124,7 @@ static void take_shot(const char *dir, int idx)
     // fork.8.1: the panel's backdrop blur only exists in the real display
     // render, so with PANEL also save what the display buffer holds
     // (frame_N.bmp; the display renders in FULL mode, one whole frame).
-    if (getenv("PANEL")) {
+    if (getenv("PANEL") || getenv("CLOCK")) {
         lv_refr_now(NULL);
         lv_draw_buf_t *fb = lv_display_get_buf_active(NULL);
         if (fb) {
@@ -192,9 +192,18 @@ int main(int argc, char **argv)
         .brightness = 200,
         .night_brightness = 20,
         .screen_timeout_s = (shots_dir && page < 0) ? 6 : 20, // idle only if no page is requested
-        .show_units = true, // fork.6 setting (default on)
+        .show_units = getenv("NOUNITS") == NULL, // fork.6 setting (default on)
+        .clock_brightness = 40,                  // fork.9
+        .large_text = getenv("LARGE") != NULL,   // fork.9: LARGE=1
     };
     ui_init(&s_hist, &cfg, NULL);
+    // fork.9: the frozen panel backdrop, as app_main does on the device
+    // (LIVEBLUR=1 skips it to see the fallback).
+    if (!getenv("LIVEBLUR")) {
+        static uint8_t *bd;
+        bd = malloc(ui_backdrop_bytes());
+        ui_set_backdrop_buffer(bd, ui_backdrop_bytes());
+    }
     if (page >= 0) ui_goto_page(page);
     if (getenv("BANNER")) ui_set_alarm(true, getenv("BANNER"));
     // fork.8: PANEL=1 opens the swipe-down panel, PANEL=about its About view;
@@ -210,6 +219,7 @@ int main(int argc, char **argv)
     // Opened 1 s in, after the first readings: the pages pause while the
     // panel is open (fork.8.1), so opening at once would blur empty pages.
     bool panel_pending = getenv("PANEL") != NULL;
+    bool clock_pending = getenv("CLOCK") != NULL; // fork.9: CLOCK=1 opens clock mode
 
     // In capture mode the page changes every 3 s: we shoot 1.5 s after each
     // change, with the tileview animation already finished.
@@ -233,6 +243,16 @@ int main(int argc, char **argv)
             snprintf(hhmm, sizeof(hhmm), "%02ld:%02ld",
                      (vnow_s / 3600) % 24, (vnow_s / 60) % 60);
             ui_update(&s);
+            {   // fork.9: the date for clock mode, from the virtual clock
+                time_t vt = (time_t)vnow_s + 1796860800; // 10 Dec 2026, for captures
+                struct tm lt;
+                localtime_r(&vt, &lt);
+                ui_set_date(lt.tm_wday, lt.tm_mday, lt.tm_mon, lt.tm_year + 1900);
+            }
+            if (clock_pending && now >= 900) {
+                clock_pending = false;
+                ui_clock_show(true);
+            }
             if (panel_pending && now >= 1000) {
                 panel_pending = false;
                 ui_panel_set_open(strcmp(getenv("PANEL"), "about") == 0 ? 2 : 1);

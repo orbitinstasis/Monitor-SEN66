@@ -63,5 +63,19 @@ int main(void){
   s.v[AIR_CO2]=600; step(&s); assert(clears==c1+1);            // all-clear during quiet: yes
   quiet=0; snooze=600; c1=clears;
   s.v[AIR_CO2]=1300; step(&s); s.v[AIR_CO2]=600; step(&s); assert(clears==c1); // snooze: no tone
-  snooze=0;
+  snooze=0; step(&s);
+  // fork.9 reminder: a rule that trips during a snooze and is still active
+  // when the snooze ends rings once at that moment, then not again.
+  ringing=false; int r2=rings;
+  snooze=600; s.v[AIR_CO2]=1400; step(&s); step(&s); assert(rings==r2);  // tripped, silent
+  snooze=0; step(&s); assert(rings==r2+1 && why_m==AIR_CO2 && why_v==1400); // reminder
+  ringing=false; step(&s); step(&s); assert(rings==r2+1);                  // only once
+  s.v[AIR_CO2]=600; step(&s);
+  // ...same after the quiet period that follows a silence
+  r2=rings; quiet=900; s.v[AIR_PM25]=45; step(&s); assert(rings==r2);
+  quiet=0; step(&s); assert(rings==r2+1 && why_m==AIR_PM25);
+  // ...and nothing if the air cleared before the snooze ended
+  ringing=false; s.v[AIR_PM25]=5; step(&s); r2=rings;
+  snooze=600; s.v[AIR_CO2]=1400; step(&s); s.v[AIR_CO2]=600; step(&s); snooze=0; step(&s);
+  assert(rings==r2);
   puts("alarm_check OK"); return 0; }

@@ -106,7 +106,7 @@ static const char k_page[] =
 "</style>\n"
 "<h1>Monitor SEN66<span id=pw class=pw></span></h1><div id=sub class=hint></div>\n"
 "\n"
-"<h2>Right now</h2><div class=card><table id=st></table></div>\n"
+"<h2>Right now</h2><div class=card><table id=st></table><div id=nhelp class=help hidden></div></div>\n"
 "\n"
 "<h2>Alarm</h2><div class=card>\n"
 "<div id=alst style='font-weight:600'>--</div>\n"
@@ -184,6 +184,16 @@ static const char k_page[] =
 "<div><label>Minimum brightness</label><input name=brightness_min type=number min=0 max=128 oninput=bmin(this)></div>\n"
 "<div class=pg style='margin-top:36px'><input type=checkbox name=show_units id=su><span>Show units on the screen</span></div>\n"
 "</div>\n"
+"<label>Clock mode brightness <span class=val id=cbv></span></label>\n"
+"<input name=clock_brightness type=range min=1 max=255 oninput=vivo(this)>\n"
+"<div class=hint>Clock mode (tap the clock on the screen) never dims: it stays at this brightness until you tap it again. Also adjustable from the swipe-down panel.</div>\n"
+"<div class=grid>\n"
+"<div><label>Show at start-up</label><select name=default_page>\n"
+"<option value=0>Summary</option><option value=1>CO2</option><option value=2>Particles</option>\n"
+"<option value=3>Gases</option><option value=4>Climate</option><option value=5>Noise</option>\n"
+"<option value=6>Clock mode</option></select></div>\n"
+"<div class=pg style='margin-top:36px'><input type=checkbox name=large_text id=lt><span>Large text on the screen</span></div>\n"
+"</div>\n"
 "<div class=hint>The Brightness slider cannot go below the minimum (a very low setting makes the screen look switched off). The dimmed brightness is not limited by it.</div>\n"
 "<div class=grid>\n"
 "<div><label>Dim after</label><select name=screen_timeout_s>\n"
@@ -247,7 +257,7 @@ static const char k_page[] =
 "<div class=grid>\n"
 "<div><label>Metric</label><select id=hm onchange=hist()>\n"
 "<option value=voc>VOC index</option><option value=pm25>PM2.5</option><option value=co2>CO2</option>\n"
-"<option value=nox>NOx index</option><option value=pm1>PM1.0</option><option value=pm10>PM10</option>\n"
+"<option value=nox>NOx index</option><option value=pm1>PM1.0</option><option value=pm4>PM4.0</option><option value=pm10>PM10</option>\n"
 "<option value=temperature>Temperature</option><option value=humidity>Humidity</option><option value=noise>Noise</option>\n"
 "</select></div>\n"
 "<div><label>Period</label><select id=hs onchange=hist()>\n"
@@ -255,6 +265,7 @@ static const char k_page[] =
 "<option value=720>12 hours</option><option value=1440>24 hours</option>\n"
 "</select></div>\n"
 "</div>\n"
+"<div class=pg style='margin-top:10px'><input type=checkbox id=hpm onchange=hist()><span>Show PM1.0, PM2.5, PM4.0 and PM10 together</span></div>\n"
 "<canvas id=hc style='width:100%;height:220px;margin-top:12px;display:block'></canvas>\n"
 "<div id=hmsg class=hint></div>\n"
 "<div class=row style='margin-top:12px'>\n"
@@ -303,7 +314,20 @@ static const char k_page[] =
 "pm4:['PM4.0','ug/m3',1],pm10:['PM10','ug/m3',1],temperature:['Temperature','C',1],\n"
 "humidity:['Humidity','%',1],voc:['VOC','index',0],nox:['NOx','index',0],noise:['Noise','dB',0]};\n"
 "const NIV={good:'Good',fair:'Fair',moderate:'Moderate',poor:'Poor',bad:'Very poor'};\n"
-"let RM={},HS='';\n"
+"let RM={},HS='',NS='';\n"
+/* fork.9: what each reading is, shared by Right now and the alarm table so
+   the two cannot drift. Sources in the README ("Sources for the help texts"). */
+"const AB={\n"
+"co2:'Carbon dioxide, measured directly by the SEN66 (not estimated from VOCs). Mostly a sign of how much exhaled air is in the room, so it shows ventilation. UK ventilation guidance: under 800 ppm good, 800-1500 adequate, consistently above 1500 means improve ventilation. Outdoor air is about 420.',\n"
+"pm25:'Fine particles up to 2.5 micrometres, by mass, from a laser light-scattering counter. They reach deep into the lungs. WHO 2021 guideline: 15 ug/m3 as a 24-hour mean, 5 as an annual mean. ABS printing emits mostly ultrafine particles, which weigh very little, so PM can stay low while VOC rises.',\n"
+"pm1:'Particles up to 1 micrometre, from the same laser counter. No WHO guideline of its own. On this sensor the four PM values come from one particle count, so they move together.',\n"
+"pm4:'Particles up to 4 micrometres. No WHO guideline of its own; it sits between PM2.5 and PM10.',\n"
+"pm10:'Particles up to 10 micrometres: dust, pollen, sanding, cooking. WHO 2021 guideline: 45 ug/m3 as a 24-hour mean, 15 as an annual mean.',\n"
+"voc:'Sensirion VOC index from a metal-oxide gas sensor: relative, not a concentration. 100 is this room\\'s average over the last 24 hours; above 100 means more VOCs than usual, below means cleaner. ABS printing releases styrene and other VOCs, so this is the most sensitive reading for printer fumes. If bad air lasts for days, the index drifts back towards 100.',\n"
+"nox:'Sensirion NOx index from the same gas sensor: relative. 1 is this room\\'s 24-hour baseline and means (almost) no oxidising gases; above 1 means more than usual. Gas hobs and traffic raise it; it is not a main 3D printing emission.',\n"
+"temperature:'Air temperature. WHO housing guidance: at least 18 C indoors in the cold season, and 18-24 C carries no demonstrable risk for healthy people. Upstream measured this sensor at about +0.4 C against a reference thermometer.',\n"
+"humidity:'Relative humidity. 40-60 % is the commonly recommended indoor range: above about 60 % encourages mould and dust mites, and very dry air irritates eyes and airways.',\n"
+"noise:'Microphone level in dB, unweighted and instantaneous. Readings below about 50 dB are not meaningful on this device (see the README).'};\n"
 "const HT={\n"
 "co2:r=>'Suggested: alert '+r.d_on+', re-arm '+r.d_off+' ppm. Outdoor air is about 420 ppm; around 1000-1500 ppm is where ventilation guidance says to open a window. Mostly a measure of people breathing, not of printer fumes.',\n"
 "pm25:r=>'Suggested: alert '+r.d_on+', re-arm '+r.d_off+' ug/m3. 35 is the US EPA 24-hour limit; the WHO 2021 daily guideline is stricter (15). Measured by mass, so it misses most ultrafine particles from a 3D printer: treat it as a backup to VOC.',\n"
@@ -324,25 +348,29 @@ static const char k_page[] =
 "   +'<button type=button class=q id=q_'+r.k+' onclick=\"help(\\''+r.k+'\\')\">?</button></td>'\n"
 "   +'<td><input type=number name=rule_'+r.k+'_on'+lim+'></td><td><input type=number name=rule_'+r.k+'_off'+lim+'></td></tr>'}\n"
 " document.getElementById('rules').innerHTML=h;\n"
-" for(const r of R){const b=document.getElementById('q_'+r.k);if(b&&HT[r.k])b.title=HT[r.k](r)}\n"
+" for(const r of R){const b=document.getElementById('q_'+r.k);if(b)b.title=htxt(r.k,r)}\n"
 " for(const k of ['rise','sound'])document.getElementById('q_'+k).title=HT[k]()}\n"
 "function help(k){const e=document.getElementById('rhelp');\n"
 " if(HS==k&&!e.hidden){e.hidden=true;return}\n"
-" const r=(RM.rules||[]).find(x=>x.k==k);e.textContent=HT[k]?HT[k](r):'';e.hidden=false;HS=k}\n"
+" const r=(RM.rules||[]).find(x=>x.k==k);e.textContent=htxt(k,r);e.hidden=false;HS=k}\n"
+"function htxt(k,r){return (AB[k]?AB[k]+' ':'')+(HT[k]?HT[k](r):'')}\n"
+"function nh(k){const e=document.getElementById('nhelp');\n"
+" if(NS==k&&!e.hidden){e.hidden=true;return}\n"
+" e.textContent=M[k][0]+': '+AB[k];e.hidden=false;NS=k}\n"
 "function bmin(e){const b=document.forms.f.brightness;b.min=Math.max(1,parseInt(e.value)||0);\n"
 " if(+b.value<+b.min){b.value=b.min;vivo(b)}}\n"
 "function sndDefaults(){const f=document.forms.f,D={alarm_beep_on_ms:" WEB_STR(ALARM_BEEP_ON_MS) ",alarm_beep_off_ms:" WEB_STR(ALARM_BEEP_OFF_MS) ",\n"
 " alarm_beep_hz:" WEB_STR(ALARM_BEEP_HZ) ",alarm_ring_s:" WEB_STR(ALARM_RING_MAX_S) ",alarm_snooze_min:" WEB_STR(ALARM_SNOOZE_DEFAULT_MIN) ",alarm_quiet_min:" WEB_STR(ALARM_QUIET_DEFAULT_MIN) "};\n"
 " for(const k in D)if(f[k])f[k].value=D[k]}\n"
 "function vivo(e){\n"
-" const s={brightness:'bv',night_brightness:'nv',alarm_volume:'av'}[e.name];\n"
+" const s={brightness:'bv',night_brightness:'nv',alarm_volume:'av',clock_brightness:'cbv'}[e.name];\n"
 " if(s)document.getElementById(s).textContent=e.value;\n"
-" if(e.name=='brightness')fetch('/api/brightness?v='+e.value,{method:'POST'});\n"
+" if(e.name=='brightness'||e.name=='clock_brightness')fetch('/api/brightness?v='+e.value+(e.name=='clock_brightness'?'&raw=1':''),{method:'POST'});\n"
 "}\n"
 "async function refresh(){const s=await(await fetch('/api/state')).json();\n"
 " document.getElementById('sub').textContent=s.name+' - v'+s.version+' - '+s.id+' - '+s.ip;\n"
 " let h='';for(const k in M){if(!(k in s))continue;const v=s[k];\n"
-"  h+='<tr><td>'+M[k][0]+'</td><td>'+(v==null?'--':Number(v).toFixed(M[k][2])+' '+M[k][1])+'</td></tr>'}\n"
+"  h+='<tr><td>'+M[k][0]+(AB[k]?'<button type=button class=q onclick=\"nh(\\''+k+'\\')\" title=\"'+esc(AB[k])+'\">?</button>':'')+'</td><td>'+(v==null?'--':Number(v).toFixed(M[k][2])+' '+M[k][1])+'</td></tr>'}\n"
 " if(s.voc_raw!=null||s.nox_raw!=null)h+='<tr><td>Gas sensor raw (VOC / NOx ticks)</td><td>'+(s.voc_raw!=null?s.voc_raw:'--')+' / '+(s.nox_raw!=null?s.nox_raw:'--')+'</td></tr>';\n"
 " h+='<tr><td>Air quality</td><td>'+(NIV[s.level]||s.level||'--')+'</td></tr>';\n"
 " h+='<tr><td>Sensor</td><td class='+(s.sensor=='OK'?'ok':'warn')+'>'+s.sensor+'</td></tr>';\n"
@@ -384,7 +412,7 @@ static const char k_page[] =
 "  if(e.type=='select-one'&&e.selectedIndex<0){\n"
 "   const o=document.createElement('option');o.value=v;o.textContent=v+' (current)';\n"
 "   e.appendChild(o);e.value=v}\n"
-"  if(e.type=='range'){const s={brightness:'bv',night_brightness:'nv',alarm_volume:'av'}[k];\n"
+"  if(e.type=='range'){const s={brightness:'bv',night_brightness:'nv',alarm_volume:'av',clock_brightness:'cbv'}[k];\n"
 "   if(s)document.getElementById(s).textContent=e.value}}}\n"
 "document.getElementById('f').onsubmit=async ev=>{ev.preventDefault();\n"
 " const d=Object.fromEntries(new FormData(ev.target));\n"" for(const e of ev.target.querySelectorAll('input[type=checkbox][name]'))d[e.name]=e.checked?1:0;\n"
@@ -413,28 +441,37 @@ static const char k_page[] =
 " const r=await fetch('/api/settings',{method:'POST',body:JSON.stringify(d)});\n"
 " m.textContent=r.ok?'Restored. Restarting...':'Error restoring'}\n"
 "const U={voc:'index',nox:'index',pm25:'ug/m3',pm1:'ug/m3',pm4:'ug/m3',pm10:'ug/m3',co2:'ppm',temperature:'C',humidity:'%',noise:'dB'};\n"
+"const PMK=['pm1','pm25','pm4','pm10'],PMC={pm1:'#60a5fa',pm25:'#2dd4bf',pm4:'#c084fc',pm10:'#f472b6'};\n"
 "async function hist(){const sp=document.getElementById('hs').value,mk=document.getElementById('hm').value;\n"
-" const msg=document.getElementById('hmsg');let t;\n"
+" const all=document.getElementById('hpm').checked,msg=document.getElementById('hmsg');let t;\n"
+" document.getElementById('hm').disabled=all;\n"
 " try{t=await(await fetch('/api/history?span='+sp)).text()}catch(e){msg.textContent='Could not load history';return}\n"
-" const L=t.trim().split('\\n'),H=L[0].split(','),c=H.indexOf(mk),P=[];\n"
-" for(let i=1;i<L.length;i++){const r=L[i].split(',');const v=parseFloat(r[c]);P.push([+r[1],isNaN(v)?null:v])}\n"
-" draw(P,mk,+sp)}\n"
-"function draw(P,mk,sp){const cv=document.getElementById('hc'),g=cv.getContext('2d'),d=devicePixelRatio||1;\n"
+" const L=t.trim().split('\\n'),H=L[0].split(',');\n"
+" const S=(all?PMK:[mk]).map(k=>{const c=H.indexOf(k),P=[];\n"
+"  for(let i=1;i<L.length;i++){const r=L[i].split(',');const v=parseFloat(r[c]);P.push([+r[1],isNaN(v)?null:v])}\n"
+"  return {k,P,col:all?PMC[k]:'#38bdf8'}});\n"
+" draw(S,all?'ug/m3':U[mk],+sp,all)}\n"
+/* fork.9: one or several series on one shared scale (the four PM sizes
+   compare honestly that way), in the same hues as the screen's PM page */
+"function draw(S,un,sp,all){const cv=document.getElementById('hc'),g=cv.getContext('2d'),d=devicePixelRatio||1;\n"
 " const W=cv.width=cv.clientWidth*d,H=cv.height=220*d;g.clearRect(0,0,W,H);\n"
-" const V=P.filter(p=>p[1]!=null),msg=document.getElementById('hmsg');\n"
+" const V=[].concat(...S.map(s=>s.P.filter(p=>p[1]!=null))),msg=document.getElementById('hmsg');\n"
 " if(!V.length){msg.textContent='No data yet for this period.';return}\n"
 " let lo=Math.min(...V.map(p=>p[1])),hi=Math.max(...V.map(p=>p[1]));if(hi-lo<1){hi+=0.5;lo-=0.5}\n"
-" const t1=P.length?P[P.length-1][0]:Date.now()/1000,t0=t1-sp*60,pad=30*d;\n"
+" const P0=S[0].P,t1=P0.length?P0[P0.length-1][0]:Date.now()/1000,t0=t1-sp*60,pad=30*d;\n"
 " const X=t=>pad+(t-t0)/(t1-t0)*(W-pad*1.3),Y=v=>H-pad-(v-lo)/(hi-lo)*(H-pad*1.7);\n"
 " g.strokeStyle='#334155';g.lineWidth=d;g.beginPath();g.moveTo(pad,Y(lo));g.lineTo(W,Y(lo));g.moveTo(pad,Y(hi));g.lineTo(W,Y(hi));g.stroke();\n"
 " g.fillStyle='#94a3b8';g.font=(11*d)+'px system-ui';\n"
-" g.fillText(hi.toFixed(hi<20?1:0)+' '+U[mk],2,Y(hi)-4*d);g.fillText(lo.toFixed(lo<20?1:0),2,Y(lo)+4*d);\n"
+" g.fillText(hi.toFixed(hi<20?1:0)+' '+un,2,Y(hi)-4*d);g.fillText(lo.toFixed(lo<20?1:0),2,Y(lo)+4*d);\n"
 " const f=t=>new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});\n"
 " g.fillText(f(t0),pad,H-8*d);g.fillText(f(t1),W-50*d,H-8*d);\n"
-" g.strokeStyle='#38bdf8';g.lineWidth=2*d;g.beginPath();let on=false;\n"
-" for(const p of P){if(p[1]==null){on=false;continue}const x=X(p[0]),y=Y(p[1]);if(on)g.lineTo(x,y);else g.moveTo(x,y);on=true}\n"
-" g.stroke();const last=V[V.length-1][1];\n"
-" msg.textContent='Latest '+last+' '+U[mk]+', range '+lo.toFixed(1)+' to '+hi.toFixed(1)+' '+U[mk]+' over '+(sp>=60?sp/60+' h':sp+' min')}\n"
+" for(const s of S.slice().reverse()){g.strokeStyle=s.col;g.lineWidth=2*d;g.beginPath();let on=false;\n"
+"  for(const p of s.P){if(p[1]==null){on=false;continue}const x=X(p[0]),y=Y(p[1]);if(on)g.lineTo(x,y);else g.moveTo(x,y);on=true}\n"
+"  g.stroke()}\n"
+" const span=(sp>=60?sp/60+' h':sp+' min');\n"
+" if(all){msg.innerHTML=S.map(s=>{const v=s.P.filter(p=>p[1]!=null);return '<span style=\"color:'+s.col+'\">&#9679; '+M[s.k][0]+' '+(v.length?v[v.length-1][1]:'--')+'</span>'}).join(' &nbsp; ')+' &nbsp; ug/m3, latest values, over '+span;return}\n"
+" const last=V[V.length-1][1];\n"
+" msg.textContent='Latest '+last+' '+un+', range '+lo.toFixed(1)+' to '+hi.toFixed(1)+' '+un+' over '+span}\n"
 "load();refresh();hist();setInterval(refresh,5000);setInterval(hist,60000);\n"
 "</script></html>\n";
 
@@ -592,6 +629,9 @@ static void json_fork6(char *buf, size_t len, int *n, const settings_t *c)
 {
     jappend(buf, len, n, ",\"brightness_min\":%u,\"show_units\":%d,\"alarm_quiet_min\":%u",
             c->brightness_min, c->show_units ? 1 : 0, c->alarm_quiet_min);
+    // fork.9 (same GET and backup path)
+    jappend(buf, len, n, ",\"clock_brightness\":%u,\"default_page\":%u,\"large_text\":%d",
+            c->clock_brightness, c->default_page, c->large_text ? 1 : 0);
 }
 
 // Ranges and suggested defaults of every rule, for the panel's table and its
@@ -804,6 +844,9 @@ static esp_err_t h_settings_post(httpd_req_t *req)
     if (get_num(root, "alarm_quiet_min", &d))    c->alarm_quiet_min = num_u16(d, 0, ALARM_QUIET_MAX_MIN);
     if (get_num(root, "brightness_min", &d))     c->brightness_min = (uint8_t)num_u16(d, 0, SETTINGS_BRIGHTNESS_MIN_MAX);
     if (get_num(root, "show_units", &d))         c->show_units = (d != 0);
+    if (get_num(root, "clock_brightness", &d))   c->clock_brightness = (uint8_t)num_u16(d, 1, 255);
+    if (get_num(root, "default_page", &d))       c->default_page = (uint8_t)num_u16(d, 0, SETTINGS_PAGE_CLOCK);
+    if (get_num(root, "large_text", &d))         c->large_text = (d != 0);
     cJSON_Delete(root);
     settings_sanitize_display(c); // brightness never below its floor
 
@@ -1144,14 +1187,17 @@ static esp_err_t h_fan(httpd_req_t *req)
 // blind and you have to restart to see the result.
 static esp_err_t h_brightness(httpd_req_t *req)
 {
-    char q[24], v[8];
+    char q[32], v[8], raw[4];
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK ||
         httpd_query_key_value(q, "v", v, sizeof(v)) != ESP_OK) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing v");
         return ESP_FAIL;
     }
     int b = atoi(v);
-    const int bmin = settings_get()->brightness_min; // fork.6
+    // fork.9: raw=1 is the clock-mode preview, which brightness_min does not
+    // floor (see settings_sanitize_display).
+    const bool is_raw = httpd_query_key_value(q, "raw", raw, sizeof(raw)) == ESP_OK && raw[0] == '1';
+    const int bmin = is_raw ? 1 : settings_get()->brightness_min; // fork.6
     if (b < bmin) b = bmin;
     if (b < 1) b = 1;
     if (b > 255) b = 255;

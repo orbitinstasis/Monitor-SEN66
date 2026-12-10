@@ -48,6 +48,12 @@ typedef struct {
 
 static air_history_t *s_hist;
 static ui_config_t s_cfg;
+// fork.9: shared by the pages, the panel and clock mode
+#define TAP_MAX_MOVE  20       // more than this is not a tap
+static lv_point_t s_press_pt;
+static bool s_press_ignored;   // the press woke the screen / idle view / alarm
+static bool s_alarm_on;        // banner visible (set by ui_set_alarm)
+static bool s_clock_on;        // clock mode showing
 static void (*s_set_brightness)(uint8_t);
 
 static lv_obj_t *s_tv;
@@ -81,7 +87,13 @@ static lv_obj_t *s_pm_level, *s_pm_name[3], *s_pm_val[3];
 static lv_obj_t *s_co2_level, *s_co2_chart;
 static lv_chart_series_t *s_co2_ser;
 static lv_obj_t *s_pm_chart;
-static lv_chart_series_t *s_pm_ser;
+// fork.9: four PM series. Slot 0 is drawn on top (lv_chart draws its series
+// from last to first), so slot 0 always carries the FOCUSED metric in full
+// colour and the other three go in slots 1..3, dimmed. Refocusing only
+// changes which metric goes in which slot.
+static lv_chart_series_t *s_pm_slot[4];
+static lv_obj_t *s_pm_dot[4];   // hue dot beside each name, by PM_M index
+static int s_pm_focus = 1;      // index into PM_M; PM2.5 at boot
 static lv_obj_t *s_noise_level, *s_noise_chart;
 static lv_chart_series_t *s_noise_ser;
 static lv_obj_t *s_cl_temp, *s_cl_hum, *s_cl_chart;
@@ -94,6 +106,18 @@ static bool s_dimmed;
 static bool s_on_battery;
 #define UI_BATTERY_TIMEOUT_S 30
 static air_sample_t s_last;
+
+// fork.9 large text (owner's "small" is today's sizes): secondary values
+// 22 -> 28 px, small names and captions 14 -> 16 px. Applied when the pages
+// are built, so changing it needs a restart.
+static const lv_font_t *val_font(void) { return s_cfg.large_text ? &ui_font_28 : &ui_font_22; }
+static const lv_font_t *name_font(void) { return s_cfg.large_text ? &ui_font_16 : &ui_font_14; }
+
+// fork.9: clock mode has its own level and never dims.
+static uint8_t current_brightness(void)
+{
+    return s_clock_on ? s_cfg.clock_brightness : s_cfg.brightness;
+}
 
 // ------------------------------------------------------------------ helpers
 static lv_color_t col(uint32_t rgb) { return lv_color_hex(rgb); }
@@ -387,7 +411,7 @@ static void build_summary(lv_obj_t *tile)
     static const air_metric_t m[4] = {AIR_CO2, AIR_PM25, AIR_TEMP, AIR_HUM};
     for (int i = 0; i < 4; i++) {
         mini_create(tile, &s_sum_name[i], &s_sum_val[i], dx[i], dy[i],
-                    &ui_font_22, air_metric_unit_ui(m[i]), NULL);
+                    val_font(), air_metric_unit_ui(m[i]), NULL);
     }
 }
 
@@ -413,12 +437,119 @@ static void build_co2(lv_obj_t *tile)
 // light blue, noise amber).
 #define PM_COL 0x2dd4bf
 
+// fork.9 (owner, 10-12-2026): all four PM curves on one chart, tap a value to
+// focus its curve. One hue per size (PM2.5 keeps the old teal), the others
+// dimmed toward the black background, since lv_chart series colours have no
+// alpha. One shared vertical scale, so heights compare honestly. The numbers
+// keep their traffic-light colours (owner); the hue is shown by a small dot
+// beside each name, and the focused name takes its hue.
+static const air_metric_t PM_M[4] = {AIR_PM1, AIR_PM25, AIR_PM4, AIR_PM10};
+static const uint32_t PM_HUE[4] = {0x60a5fa, PM_COL, 0xc084fc, 0xf472b6};
+#define PM_NAME_COL 0x64748b
+
+static uint32_t pm_dim(uint32_t c) // ~35 % of the hue, rest black
+{
+    const uint32_t r = ((c >> 16) & 0xFF) * 35 / 100, g = ((c >> 8) & 0xFF) * 35 / 100,
+                   b = (c & 0xFF) * 35 / 100;
+    return (r << 16) | (g << 8) | b;
+}
+
+// PM_M index -> the label naming it (the ring caption for PM2.5)
+static lv_obj_t *pm_name_obj(int k)
+{
+    switch (k) {
+    case 0: return s_pm_name[0];
+    case 1: return s_g_pm.caption;
+    case 2: return s_pm_name[1];
+    default: return s_pm_name[2];
+    }
+}
+
+static void pm_chart_refresh(void)
+{
+    if (!s_hist || !s_pm_chart) return;
+    const uint32_t span = (uint32_t)s_cfg.chart_span_min * 60;
+    float lo = INFINITY, hi = -INFINITY;
+    for (int k = 0; k < 4; k++) {
+        float l, h;
+        if (air_history_range(s_hist, PM_M[k], span, &l, &h)) {
+            if (l < lo) lo = l;
+            if (h > hi) hi = h;
+        }
+    }
+    if (!(hi >= lo)) { lo = air_gauge_min(AIR_PM25); hi = air_gauge_max(AIR_PM25); }
+    float pad = (hi - lo) * 0.1f;
+    if (pad < 0.5f) pad = 0.5f;
+    const float k10 = 10.0f; // PM has a decimal: x10, see chart_refresh_axis
+    lv_chart_set_range(s_pm_chart, LV_CHART_AXIS_PRIMARY_Y,
+                       (int32_t)floorf((lo - pad) * k10), (int32_t)ceilf((hi + pad) * k10));
+    float pts[CHART_POINTS];
+    int slot = 0;
+    for (int pass = 0; pass < 2; pass++) {       // focused first, then the rest
+        for (int k = 0; k < 4; k++) {
+            if ((pass == 0) != (k == s_pm_focus)) continue;
+            lv_chart_series_t *ser = s_pm_slot[slot++];
+            lv_chart_set_series_color(s_pm_chart, ser,
+                                      col(pass == 0 ? PM_HUE[k] : pm_dim(PM_HUE[k])));
+            air_history_series(s_hist, PM_M[k], span, pts, CHART_POINTS);
+            for (int i = 0; i < CHART_POINTS; i++)
+                lv_chart_set_value_by_id(s_pm_chart, ser, i,
+                    isnan(pts[i]) ? LV_CHART_POINT_NONE : (int32_t)lrintf(pts[i] * k10));
+        }
+    }
+    lv_chart_refresh(s_pm_chart);
+}
+
+static void pm_focus_apply(void)
+{
+    for (int k = 0; k < 4; k++) {
+        lv_obj_t *n = pm_name_obj(k);
+        if (n) lv_obj_set_style_text_color(n, col(k == s_pm_focus ? PM_HUE[k] : PM_NAME_COL), 0);
+    }
+    pm_chart_refresh();
+}
+
+static bool pm_tap(const lv_point_t *p)
+{
+    if (s_page_col[PAGE_PM] < 0 || s_cur_col != s_page_col[PAGE_PM]) return false;
+    const int x = p->x - SCR_W / 2, y = p->y - SCR_H / 2; // from the centre
+    int k = -1;
+    // the big PM2.5 number and its caption
+    if (x > -95 && x < 95 && y > -116 && y < -6) k = 1;
+    // the three minis (name at +64, value row at +86)
+    static const int dx[3] = {-112, 0, 112};
+    static const int km[3] = {0, 2, 3};
+    for (int i = 0; i < 3 && k < 0; i++)
+        if (x > dx[i] - 55 && x < dx[i] + 55 && y > 50 && y < 110) k = km[i];
+    if (k < 0) return false;
+    if (k != s_pm_focus) { // tapping the focused one does nothing (owner)
+        s_pm_focus = k;
+        pm_focus_apply();
+    }
+    return true;
+}
+
+int ui_debug_pm_focus(void) { return s_pm_focus; }
+
+static lv_obj_t *pm_dot(lv_obj_t *tile, lv_obj_t *beside, uint32_t hue)
+{
+    lv_obj_t *d = plain(tile);
+    lv_obj_set_size(d, 8, 8);
+    lv_obj_set_style_radius(d, 4, 0);
+    lv_obj_set_style_bg_color(d, col(hue), 0);
+    lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+    lv_obj_align_to(d, beside, LV_ALIGN_OUT_LEFT_MID, -3, 0);
+    return d;
+}
+
 static void build_pm(lv_obj_t *tile)
 {
-    // The chart FIRST and full-bleed, so it sits below the ring. Only PM2.5:
-    // it is the one that drives this page and the one that matters for health;
-    // four nearly identical curves would say nothing.
-    chart_create(&s_pm_chart, &s_pm_ser, tile, RING_CHART_W, 90, PM_COL);
+    // The chart FIRST and full-bleed, so it sits below the ring.
+    lv_chart_series_t *first;
+    chart_create(&s_pm_chart, &first, tile, RING_CHART_W, 90, PM_COL);
+    s_pm_slot[0] = first;
+    for (int i = 1; i < 4; i++)
+        s_pm_slot[i] = lv_chart_add_series(s_pm_chart, col(PM_COL), LV_CHART_AXIS_PRIMARY_Y);
     lv_obj_align(s_pm_chart, LV_ALIGN_CENTER, 0, 100);
 
     // Same visual grammar as CO2: ring and big number. They used to be four
@@ -428,6 +559,7 @@ static void build_pm(lv_obj_t *tile)
     gauge_create(&s_g_pm, tile, RING_D, 22,
                  &ui_font_48, &ui_font_16);
     lv_obj_align(s_g_pm.value, LV_ALIGN_CENTER, 0, -48);
+    label_text(s_g_pm.caption, i18n_metric(AIR_PM25)); // now, so the dot can align
     lv_obj_align(s_g_pm.caption, LV_ALIGN_CENTER, 0, -100);
 
     s_pm_level = make_label(tile, &ui_font_22, 0xffffff);
@@ -440,7 +572,9 @@ static void build_pm(lv_obj_t *tile)
     for (int i = 0; i < 3; i++) {
         lv_obj_t *row;
         mini_create(tile, &s_pm_name[i], &s_pm_val[i], dx[i], 64,
-                    &ui_font_22, air_metric_unit_ui(pm_other[i]), &row);
+                    val_font(), air_metric_unit_ui(pm_other[i]), &row);
+        label_text(s_pm_name[i], i18n_metric(pm_other[i]));
+        lv_obj_align(s_pm_name[i], LV_ALIGN_CENTER, dx[i], 64);
         // The three numbers fall INSIDE the chart band (+55..+145), so without
         // this the curve would strike through them. Opaque background in the
         // screen colour, and the line passes behind and peeks through the
@@ -452,6 +586,8 @@ static void build_pm(lv_obj_t *tile)
             lv_obj_set_style_pad_hor(o, 5, 0);
         }
     }
+    for (int k = 0; k < 4; k++) s_pm_dot[k] = pm_dot(tile, pm_name_obj(k), PM_HUE[k]);
+    pm_focus_apply();
 }
 
 // A single place for each colour: the chart line and its dial's label are the
@@ -480,7 +616,7 @@ static void build_gas(lv_obj_t *tile)
     lv_obj_t *left = plain(tile);
     lv_obj_set_size(left, 176, 176);
     lv_obj_align(left, LV_ALIGN_CENTER, -88, 14);
-    gauge_create(&s_g_voc, left, 168, 16, &ui_font_48, &ui_font_14);
+    gauge_create(&s_g_voc, left, 168, 16, &ui_font_48, name_font());
     // Label and number in the colour of their curve: this page has two dials
     // and two lines, and you need to know which goes with which. The ARC keeps
     // the level colour (green/amber/red): it is the traffic light every page
@@ -491,11 +627,11 @@ static void build_gas(lv_obj_t *tile)
     lv_obj_t *right = plain(tile);
     lv_obj_set_size(right, 176, 176);
     lv_obj_align(right, LV_ALIGN_CENTER, 88, 14);
-    gauge_create(&s_g_nox, right, 168, 16, &ui_font_48, &ui_font_14);
+    gauge_create(&s_g_nox, right, 168, 16, &ui_font_48, name_font());
     lv_obj_set_style_text_color(s_g_nox.caption, col(GAS_COL_NOX), 0);
     lv_obj_set_style_text_color(s_g_nox.value, col(GAS_COL_NOX), 0);
 
-    lv_obj_t *hint = make_label(tile, &ui_font_14, 0x64748b);
+    lv_obj_t *hint = make_label(tile, name_font(), 0x64748b);
     lv_label_set_text(hint, T(STR_GAS_HINT));
     // At +134 the notice overlapped the battery indicator, which lives at
     // +148. Moving it up 16 px separates them.
@@ -568,7 +704,7 @@ static void build_idle(lv_obj_t *scr)
     // fork.6: at +126 it overlapped the bottom row's values (centred at +112,
     // ~25 px tall), so it sat on the VOC reading (owner's photo). +140 clears
     // them; the battery indicator moved down to +162 to make room.
-    s_idle_ip = make_label(s_idle_panel, &ui_font_14, 0x475569);
+    s_idle_ip = make_label(s_idle_panel, name_font(), 0x475569);
     lv_obj_set_style_text_align(s_idle_ip, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_idle_ip, LV_ALIGN_CENTER, 0, 140);
 
@@ -582,14 +718,14 @@ static void build_idle(lv_obj_t *scr)
         // Rows every 64 px, not 72: with 72 the last one collided with the
         // battery indicator, which lives at y=+148.
         const int dy = -40 + (i / 3) * 64;
-        lv_obj_t *name = make_label(s_idle_panel, &ui_font_14, 0x64748b);
+        lv_obj_t *name = make_label(s_idle_panel, name_font(), 0x64748b);
         lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_text(name, i18n_metric(orden[i]));
         lv_obj_align(name, LV_ALIGN_CENTER, dx, dy);
 
         // number with its unit; widest case "999 ug/m3" is ~86 px against
         // 112 px between columns
-        s_idle_val[orden[i]] = value_unit_create(s_idle_panel, &ui_font_22,
+        s_idle_val[orden[i]] = value_unit_create(s_idle_panel, val_font(),
                                                  air_metric_unit_ui(orden[i]),
                                                  dx, dy + 24, NULL);
     }
@@ -688,33 +824,218 @@ static void on_activity(lv_event_t *e)
 
 // ------------------------------------------------------- swipe-down panel
 // fork.8 (owner, 09/10-12-2026). Opened by dragging down from the top of a
-// page (press above PANEL_OPEN_Y, at least PANEL_DRAG_PX down, more down than
-// sideways), closed by swiping up on it or when the screen dims. Lives on
-// lv_layer_top() under the alarm banner (created later, so it draws above),
-// covering the clock and dots. Nothing here touches NVS: changes go out
-// through s_pcb and app_main persists them from its own task.
-#define PANEL_OPEN_Y   (SCR_H / 2 - 60)   // press must start above y = -60
-#define PANEL_DRAG_PX  40
-#define PANEL_ANIM_MS  180
-#define RESTART_ARM_MS 3000
+// page (press above PANEL_OPEN_Y, more down than sideways), closed by
+// dragging up on it or when the screen dims. Lives on lv_layer_top() above
+// the clock view and under the alarm banner (created later, so it draws
+// above). Nothing here touches NVS: changes go out through s_pcb and app_main
+// persists them from its own task.
+// fork.9: the panel follows the finger (released past PANEL_COMMIT_PX it
+// opens, otherwise it springs back), and the page behind is a FROZEN blurred
+// picture taken once when the panel starts to appear (see backdrop_capture),
+// so sliding and the sliders stay smooth. Without the picture (no
+// LV_USE_SNAPSHOT in the LVGL config, or no buffer) it falls back to fork.8.1's
+// live backdrop blur.
+#define PANEL_OPEN_Y     (SCR_H / 2 - 60)  // press must start above y = -60
+#define PANEL_DRAG_START 12                // px down before the panel appears
+#define PANEL_COMMIT_PX  60                // released past this: open / close
+#define PANEL_ANIM_MS    180
+#define RESTART_ARM_MS   3000
 #ifndef PANEL_BLUR
-#define PANEL_BLUR     1   // 0 = plain opaque black panel (fork.8 look)
+#define PANEL_BLUR       1   // live-blur fallback: 0 = plain opaque black panel
 #endif
 
-static lv_obj_t *s_panel, *s_pnl_main, *s_pnl_about;
-static lv_obj_t *s_pnl_slider, *s_pnl_units_lbl, *s_pnl_snooze_lbl;
+static lv_obj_t *s_panel, *s_pnl_main, *s_pnl_about, *s_bd_img;
+static lv_obj_t *s_pnl_slider, *s_pnl_slider_ck;
+static lv_obj_t *s_pnl_units_lbl, *s_pnl_text_lbl, *s_pnl_snooze_lbl;
 static lv_obj_t *s_pnl_status, *s_pnl_restart_lbl;
-static bool s_panel_open;
+static bool s_panel_open;     // committed open (not just being dragged)
+static bool s_panel_shown;    // visible at all (dragging, open or closing)
 static ui_panel_cb_t s_pcb;
 static ui_panel_info_t s_pinfo;
 static char s_pssid[33], s_pip[16], s_pmsg[48];
 static uint32_t s_restart_armed_ms;  // lv_tick when "tap again" was shown; 0 = not armed
+static uint32_t s_text_armed_ms;     // same for the large-text toggle (it restarts)
 static lv_point_t s_pnl_press;
+static bool s_pnl_closing_drag;      // the finger is dragging the open panel up
+
+// Finger tracking from a page or the clock view.
+static bool s_drag_allowed, s_drag_on, s_drag_consumed;
+static lv_point_t s_drag_start;
 
 static void panel_refresh(void);
+static void on_pnl_about(lv_event_t *e);
 
-static void panel_y_cb(void *obj, int32_t v) { lv_obj_set_y(obj, v); }
-static void panel_hide_done(lv_anim_t *a) { lv_obj_add_flag(a->var, LV_OBJ_FLAG_HIDDEN); }
+// ---- frozen blurred backdrop (fork.9)
+// One RGB565 picture of the screen (466 x 466 x 2 = ~424 KB) plus a quarter-
+// resolution working grid, all in the caller's buffer (PSRAM on the device).
+// Blur: average 4x4 blocks into the grid, box-blur the grid twice each way,
+// then stretch it back with bilinear interpolation, darkened. ~1/16 of the
+// pixels are filtered, so it costs one screen render plus a few ms, once.
+#define BD_S      4
+#define BD_GW     ((SCR_W + BD_S - 1) / BD_S)
+#define BD_GH     ((SCR_H + BD_S - 1) / BD_S)
+#define BD_R      3     // box radius in grid cells (2 passes ~ a 25 px blur)
+#define BD_DARK   140   // /256: darkening so the panel text stays readable
+#define BD_STRIDE (SCR_W * 2)
+#define BD_IMG_BYTES  ((size_t)BD_STRIDE * SCR_H)
+#define BD_GRID_BYTES ((size_t)BD_GW * BD_GH * 3)
+#define BD_TMP_BYTES  ((size_t)BD_GW * 3)
+
+static bool s_bd_frozen;       // this opening uses the picture
+#if LV_USE_SNAPSHOT
+static uint8_t *s_bd_mem;      // aligned start of the caller's buffer
+static lv_draw_buf_t s_bd_buf;
+#endif
+
+size_t ui_backdrop_bytes(void)
+{
+    return BD_IMG_BYTES + BD_GRID_BYTES + BD_TMP_BYTES + 64; // + alignment slack
+}
+
+bool ui_set_backdrop_buffer(void *buf, size_t len)
+{
+#if LV_USE_SNAPSHOT
+    if (!buf || len < ui_backdrop_bytes()) return false;
+    s_bd_mem = (uint8_t *)(((uintptr_t)buf + 63) & ~(uintptr_t)63);
+    return true;
+#else
+    (void)buf; (void)len;
+    return false;
+#endif
+}
+
+#if LV_USE_SNAPSHOT // the blur is only needed with the snapshot API
+static void bd_box_line(uint8_t *line, int n, int step, uint8_t *tmp)
+{
+    // One box-blur pass over n RGB cells spaced `step` cells apart, in place.
+    for (int c = 0; c < 3; c++) {
+        int sum = 0;
+        for (int i = -BD_R; i <= BD_R; i++) {
+            const int k = i < 0 ? 0 : (i >= n ? n - 1 : i);
+            sum += line[k * step * 3 + c];
+        }
+        for (int i = 0; i < n; i++) {
+            tmp[i * 3 + c] = (uint8_t)(sum / (2 * BD_R + 1));
+            const int out = i - BD_R, in = i + BD_R + 1;
+            sum -= line[(out < 0 ? 0 : out) * step * 3 + c];
+            sum += line[(in >= n ? n - 1 : in) * step * 3 + c];
+        }
+    }
+    for (int i = 0; i < n; i++)
+        for (int c = 0; c < 3; c++) line[i * step * 3 + c] = tmp[i * 3 + c];
+}
+
+static void bd_blur(uint16_t *px, int stride_px)
+{
+    uint8_t *grid = s_bd_mem + BD_IMG_BYTES;
+    uint8_t *tmp = grid + BD_GRID_BYTES;
+
+    for (int gy = 0; gy < BD_GH; gy++) {
+        for (int gx = 0; gx < BD_GW; gx++) {
+            uint32_t r = 0, g = 0, b = 0, n = 0;
+            for (int y = gy * BD_S; y < gy * BD_S + BD_S && y < SCR_H; y++) {
+                for (int x = gx * BD_S; x < gx * BD_S + BD_S && x < SCR_W; x++) {
+                    const uint16_t p = px[y * stride_px + x];
+                    r += (p >> 11) & 0x1F; g += (p >> 5) & 0x3F; b += p & 0x1F; n++;
+                }
+            }
+            uint8_t *o = &grid[(gy * BD_GW + gx) * 3];
+            o[0] = (uint8_t)((r * 255) / (31 * n));
+            o[1] = (uint8_t)((g * 255) / (63 * n));
+            o[2] = (uint8_t)((b * 255) / (31 * n));
+        }
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        for (int gy = 0; gy < BD_GH; gy++) bd_box_line(&grid[gy * BD_GW * 3], BD_GW, 1, tmp);
+        for (int gx = 0; gx < BD_GW; gx++) bd_box_line(&grid[gx * 3], BD_GH, BD_GW, tmp);
+    }
+    for (int y = 0; y < SCR_H; y++) {
+        int fy = ((2 * y + 1) * 256) / (2 * BD_S) - 128; // grid coords, 1/256
+        if (fy < 0) fy = 0;
+        int y0 = fy >> 8, wy = fy & 255;
+        if (y0 >= BD_GH - 1) { y0 = BD_GH - 1; wy = 0; }
+        const int y1 = y0 + (wy ? 1 : 0);
+        for (int x = 0; x < SCR_W; x++) {
+            int fx = ((2 * x + 1) * 256) / (2 * BD_S) - 128;
+            if (fx < 0) fx = 0;
+            int x0 = fx >> 8, wx = fx & 255;
+            if (x0 >= BD_GW - 1) { x0 = BD_GW - 1; wx = 0; }
+            const int x1 = x0 + (wx ? 1 : 0);
+            const uint8_t *a = &grid[(y0 * BD_GW + x0) * 3], *bb = &grid[(y0 * BD_GW + x1) * 3];
+            const uint8_t *c = &grid[(y1 * BD_GW + x0) * 3], *d = &grid[(y1 * BD_GW + x1) * 3];
+            uint32_t v[3];
+            for (int k = 0; k < 3; k++) {
+                const uint32_t top = a[k] * (256 - wx) + bb[k] * wx;
+                const uint32_t bot = c[k] * (256 - wx) + d[k] * wx;
+                v[k] = (((top * (256 - wy) + bot * wy) >> 16) * BD_DARK) >> 8;
+            }
+            px[y * stride_px + x] = (uint16_t)(((v[0] >> 3) << 11) | ((v[1] >> 2) << 5) | (v[2] >> 3));
+        }
+    }
+}
+
+#endif // LV_USE_SNAPSHOT
+
+static lv_obj_t *s_clock_view; // defined with clock mode below
+
+static bool backdrop_capture(void)
+{
+#if LV_USE_SNAPSHOT
+    if (!s_bd_mem) return false;
+    if (lv_draw_buf_init(&s_bd_buf, SCR_W, SCR_H, LV_COLOR_FORMAT_RGB565, BD_STRIDE,
+                         s_bd_mem, BD_IMG_BYTES) != LV_RESULT_OK) return false;
+    // The page (or the clock view, which lives on the top layer and is not
+    // part of the screen) as it is now, without the panel.
+    lv_obj_t *src = (s_clock_on && s_clock_view) ? s_clock_view : lv_screen_active();
+    if (lv_snapshot_take_to_draw_buf(src, LV_COLOR_FORMAT_RGB565, &s_bd_buf) != LV_RESULT_OK)
+        return false;
+    bd_blur((uint16_t *)s_bd_buf.data, (int)(s_bd_buf.header.stride / 2));
+    lv_image_set_src(s_bd_img, NULL);   // the same buffer again: force a reload
+    lv_image_set_src(s_bd_img, &s_bd_buf);
+    return true;
+#else
+    return false;
+#endif
+}
+
+// Panel style for this opening: transparent over the frozen picture, or the
+// live blur when there is no picture.
+static void backdrop_setup(void)
+{
+    s_bd_frozen = backdrop_capture();
+    if (s_bd_frozen) {
+        lv_obj_set_style_bg_opa(s_panel, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_blur_radius(s_panel, 0, 0);
+        lv_obj_remove_flag(s_bd_img, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_bd_img, LV_OBJ_FLAG_HIDDEN);
+#if PANEL_BLUR
+        lv_obj_set_style_bg_opa(s_panel, 115, 0); // ~45 % black over the blur
+        lv_obj_set_style_blur_radius(s_panel, 40, 0);
+        lv_obj_set_style_blur_backdrop(s_panel, true, 0);
+#else
+        lv_obj_set_style_bg_opa(s_panel, LV_OPA_COVER, 0);
+#endif
+    }
+}
+
+// Moves the panel; the frozen picture is its first child and moves the other
+// way, so it stays still on the screen while the panel slides over it.
+static void panel_set_y(int32_t y)
+{
+    lv_obj_set_y(s_panel, y);
+    lv_obj_set_y(s_bd_img, -y);
+}
+
+static void panel_y_cb(void *obj, int32_t v) { (void)obj; panel_set_y(v); }
+
+static void panel_hide_done(lv_anim_t *a)
+{
+    (void)a;
+    if (s_panel_open) return; // reopened while it was closing
+    lv_obj_add_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
+    s_panel_shown = false;
+}
 
 static void panel_animate(bool open)
 {
@@ -729,24 +1050,35 @@ static void panel_animate(bool open)
     lv_anim_start(&a);
 }
 
-static void panel_open(void)
+// Makes the panel visible at height y (not yet "open").
+static void panel_begin(int32_t y)
 {
-    if (!s_panel || s_panel_open) return;
-    s_panel_open = true;
-    s_restart_armed_ms = 0;
+    if (s_panel_shown) return;
+    s_panel_shown = true;
+    s_restart_armed_ms = s_text_armed_ms = 0;
     lv_obj_remove_flag(s_pnl_main, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_pnl_about, LV_OBJ_FLAG_HIDDEN);
     lv_slider_set_value(s_pnl_slider, s_cfg.brightness, LV_ANIM_OFF);
-    panel_refresh();
-    lv_obj_set_y(s_panel, -SCR_H);
+    lv_slider_set_value(s_pnl_slider_ck, s_cfg.clock_brightness, LV_ANIM_OFF);
+    backdrop_setup();
+    panel_set_y(y);
     lv_obj_remove_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
+    panel_refresh();
+}
+
+static void panel_open(void)
+{
+    if (!s_panel) return;
+    if (!s_panel_shown) panel_begin(-SCR_H);
+    s_panel_open = true;
     panel_animate(true);
 }
 
 static void panel_close(bool animate)
 {
-    if (!s_panel || !s_panel_open) return;
+    if (!s_panel || !s_panel_shown) return;
     s_panel_open = false;
+    s_pnl_closing_drag = false;
     const air_sample_t last = s_last;
     ui_update(&last); // catch up on what changed behind the panel
     if (animate) {
@@ -754,28 +1086,77 @@ static void panel_close(bool animate)
     } else {
         lv_anim_delete(s_panel, panel_y_cb);
         lv_obj_add_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
+        s_panel_shown = false;
     }
 }
 
 bool ui_panel_is_open(void) { return s_panel_open; }
-
-static void on_pnl_about(lv_event_t *e);
 
 void ui_panel_set_open(int view)
 {
     if (!view) { panel_close(false); return; }
     panel_open();
     lv_anim_delete(s_panel, panel_y_cb);
-    lv_obj_set_y(s_panel, 0);
+    panel_set_y(0);
     if (view == 2) on_pnl_about(NULL);
 }
 
-// Swipe up anywhere on the panel's background closes it.
+// ---- finger tracking (from a page or the clock view)
+static void panel_drag_press(const lv_point_t *p, bool allowed)
+{
+    s_drag_start = *p;
+    s_drag_on = false;
+    s_drag_consumed = false;
+    s_drag_allowed = allowed && s_panel && !s_panel_shown && p->y < PANEL_OPEN_Y;
+}
+
+static void panel_drag_move(const lv_point_t *p)
+{
+    if (!s_drag_allowed) return;
+    const int dx = p->x - s_drag_start.x, dy = p->y - s_drag_start.y;
+    if (!s_drag_on) {
+        if (dy < PANEL_DRAG_START || dy <= (dx < 0 ? -dx : dx)) return;
+        s_drag_on = true;
+        panel_begin(-SCR_H + dy);
+    }
+    panel_set_y(LV_MIN(0, -SCR_H + dy));
+}
+
+// Returns true when the release ended a panel drag (the tap is used up).
+static bool panel_drag_release(const lv_point_t *p)
+{
+    if (!s_drag_on) return false;
+    s_drag_on = false;
+    s_drag_consumed = true;
+    if (p->y - s_drag_start.y >= PANEL_COMMIT_PX) panel_open();
+    else panel_close(true); // spring back up
+    return true;
+}
+
+// Dragging the open panel up: it follows, and closes past PANEL_COMMIT_PX.
 static void on_panel_pressed(lv_event_t *e)
 {
     (void)e;
     lv_indev_t *in = lv_indev_active();
     if (in) lv_indev_get_point(in, &s_pnl_press);
+    s_pnl_closing_drag = false;
+}
+
+static void on_panel_pressing(lv_event_t *e)
+{
+    (void)e;
+    if (!s_panel_open) return;
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    const int dx = p.x - s_pnl_press.x, dy = p.y - s_pnl_press.y;
+    if (!s_pnl_closing_drag) {
+        if (dy > -PANEL_DRAG_START || -dy <= (dx < 0 ? -dx : dx)) return;
+        s_pnl_closing_drag = true;
+        lv_anim_delete(s_panel, panel_y_cb);
+    }
+    panel_set_y(LV_MIN(0, dy));
 }
 
 static void on_panel_released(lv_event_t *e)
@@ -786,19 +1167,36 @@ static void on_panel_released(lv_event_t *e)
     lv_point_t p;
     lv_indev_get_point(in, &p);
     const int dx = p.x - s_pnl_press.x, dy = p.y - s_pnl_press.y;
-    if (dy <= -PANEL_DRAG_PX && -dy > (dx < 0 ? -dx : dx)) panel_close(true);
+    if (s_pnl_closing_drag) {
+        s_pnl_closing_drag = false;
+        if (dy <= -PANEL_COMMIT_PX) panel_close(true);
+        else panel_animate(true); // back down
+        return;
+    }
+    // A quick flick up that never crossed the drag start still closes it.
+    if (dy <= -PANEL_COMMIT_PX && -dy > (dx < 0 ? -dx : dx)) panel_close(true);
 }
 
+// ---- controls
 static void on_pnl_slider(lv_event_t *e)
 {
-    const lv_event_code_t code = lv_event_get_code(e);
-    int v = lv_slider_get_value(s_pnl_slider);
-    if (v < s_cfg.brightness_min) v = s_cfg.brightness_min;
+    // Both sliders preview live while the finger is down; on release the
+    // value is kept and the screen goes back to the level of the current mode
+    // (clock mode uses its own).
+    lv_obj_t *sl = lv_event_get_target(e);
+    const bool clock = (sl == s_pnl_slider_ck);
+    int v = lv_slider_get_value(sl);
+    if (!clock && v < s_cfg.brightness_min) v = s_cfg.brightness_min;
     if (v < 1) v = 1;
-    s_cfg.brightness = (uint8_t)v;
-    if (s_set_brightness && !s_dimmed) s_set_brightness(s_cfg.brightness); // live
-    if (code == LV_EVENT_RELEASED && s_pcb.brightness_changed)
-        s_pcb.brightness_changed(s_cfg.brightness);  // persist once, on release
+    if (clock) s_cfg.clock_brightness = (uint8_t)v;
+    else s_cfg.brightness = (uint8_t)v;
+    if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
+        if (s_set_brightness && !s_dimmed) s_set_brightness(current_brightness());
+        if (clock && s_pcb.clock_brightness_changed) s_pcb.clock_brightness_changed((uint8_t)v);
+        if (!clock && s_pcb.brightness_changed) s_pcb.brightness_changed((uint8_t)v);
+    } else if (s_set_brightness && !s_dimmed) {
+        s_set_brightness((uint8_t)v);
+    }
 }
 
 static void units_apply(void)
@@ -815,6 +1213,20 @@ static void on_pnl_units(lv_event_t *e)
     s_cfg.show_units = !s_cfg.show_units;
     units_apply();
     if (s_pcb.units_changed) s_pcb.units_changed(s_cfg.show_units);
+    panel_refresh();
+}
+
+static void on_pnl_text(lv_event_t *e)
+{
+    (void)e;
+    // Large text rebuilds every page, which is done by restarting: two taps,
+    // like Restart, so a stray touch does not reboot the device.
+    if (s_text_armed_ms && lv_tick_elaps(s_text_armed_ms) < RESTART_ARM_MS) {
+        s_text_armed_ms = 0;
+        if (s_pcb.large_text_changed) s_pcb.large_text_changed(!s_cfg.large_text);
+        return;
+    }
+    s_text_armed_ms = lv_tick_get() | 1;
     panel_refresh();
 }
 
@@ -856,7 +1268,7 @@ static void on_pnl_restart(lv_event_t *e)
 }
 
 static lv_obj_t *pnl_button(lv_obj_t *parent, int w, int h, int dx, int dy,
-                            lv_event_cb_t cb, lv_obj_t **lbl_out)
+                            const lv_font_t *font, lv_event_cb_t cb, lv_obj_t **lbl_out)
 {
     lv_obj_t *b = lv_button_create(parent);
     lv_obj_set_size(b, w, h);
@@ -867,11 +1279,28 @@ static lv_obj_t *pnl_button(lv_obj_t *parent, int w, int h, int dx, int dy,
     lv_obj_set_style_radius(b, h / 2, 0);
     lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_set_style_border_width(b, 0, 0);
+    lv_obj_set_style_pad_all(b, 2, 0);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *l = make_label(b, &ui_font_16, 0xe2e8f0);
+    lv_obj_t *l = make_label(b, font, 0xe2e8f0);
     lv_obj_center(l);
     if (lbl_out) *lbl_out = l;
     return b;
+}
+
+static lv_obj_t *pnl_slider(lv_obj_t *parent, int w, int dy)
+{
+    lv_obj_t *s = lv_slider_create(parent);
+    lv_obj_set_size(s, w, 12);
+    lv_obj_align(s, LV_ALIGN_CENTER, 0, dy);
+    lv_slider_set_range(s, 1, 255);
+    lv_obj_set_style_bg_color(s, col(0x334155), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s, col(0xe2e8f0), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(s, col(0xffffff), LV_PART_KNOB);
+    lv_obj_set_style_pad_all(s, 6, LV_PART_KNOB);
+    lv_obj_set_ext_click_area(s, 14); // wider touch target than the 12 px bar
+    lv_obj_add_event_cb(s, on_pnl_slider, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s, on_pnl_slider, LV_EVENT_RELEASED, NULL);
+    return s;
 }
 
 static void panel_build(void)
@@ -880,69 +1309,60 @@ static void panel_build(void)
     lv_obj_remove_style_all(s_panel);
     lv_obj_set_size(s_panel, SCR_W, SCR_H);
     lv_obj_set_style_bg_color(s_panel, col(0x000000), 0);
-#if PANEL_BLUR
-    // fork.8.1 (owner: "like phones"): the page behind is blurred and darkened.
-    // LVGL's software blur at radius >= 32 filters only every 3rd pixel each
-    // way, so the blur itself is cheap; the cost is that anything changing
-    // underneath redraws the whole screen, which is why ui_update() pauses
-    // while the panel is open.
-    lv_obj_set_style_bg_opa(s_panel, 115, 0); // ~45 %
-    lv_obj_set_style_blur_radius(s_panel, 40, 0);
-    lv_obj_set_style_blur_backdrop(s_panel, true, 0);
-#else
-    lv_obj_set_style_bg_opa(s_panel, LV_OPA_COVER, 0);
-#endif
     lv_obj_remove_flag(s_panel, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_panel, on_panel_pressed, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_panel, on_panel_pressing, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s_panel, on_panel_released, LV_EVENT_RELEASED, NULL);
     lv_obj_add_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
 
+    // The frozen picture FIRST, so everything else draws over it. Not
+    // clickable, so presses on it reach s_panel.
+    s_bd_img = lv_image_create(s_panel);
+    lv_obj_remove_flag(s_bd_img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(s_bd_img, 0, 0);
+    lv_obj_add_flag(s_bd_img, LV_OBJ_FLAG_HIDDEN);
+
     // Both views are full-size and not clickable, so presses on their empty
-    // parts reach s_panel (swipe up to close works anywhere).
+    // parts reach s_panel (drag up to close works anywhere).
     s_pnl_main = plain(s_panel);
     lv_obj_set_size(s_pnl_main, SCR_W, SCR_H);
     s_pnl_about = plain(s_panel);
     lv_obj_set_size(s_pnl_about, SCR_W, SCR_H);
     lv_obj_add_flag(s_pnl_about, LV_OBJ_FLAG_HIDDEN);
 
-    // Brightness. The chord of the 466 px circle at y = -150 is ~356 px.
+    // Brightness and clock brightness. Chords of the 466 px circle: ~314 px
+    // at y = -172, ~394 px at y = -124.
     lv_obj_t *l = make_label(s_pnl_main, &ui_font_14, 0x94a3b8);
     label_text(l, T(STR_P_BRIGHTNESS));
-    lv_obj_align(l, LV_ALIGN_CENTER, 0, -180);
-    s_pnl_slider = lv_slider_create(s_pnl_main);
-    lv_obj_set_size(s_pnl_slider, 260, 12);
-    lv_obj_align(s_pnl_slider, LV_ALIGN_CENTER, 0, -148);
-    lv_slider_set_range(s_pnl_slider, 1, 255);
-    lv_obj_set_style_bg_color(s_pnl_slider, col(0x1e293b), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s_pnl_slider, col(0xe2e8f0), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s_pnl_slider, col(0xffffff), LV_PART_KNOB);
-    lv_obj_set_style_pad_all(s_pnl_slider, 6, LV_PART_KNOB);
-    // A wider touch target than the 12 px bar.
-    lv_obj_set_ext_click_area(s_pnl_slider, 18);
-    lv_obj_add_event_cb(s_pnl_slider, on_pnl_slider, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_add_event_cb(s_pnl_slider, on_pnl_slider, LV_EVENT_RELEASED, NULL);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, -190);
+    s_pnl_slider = pnl_slider(s_pnl_main, 220, -166);
+    l = make_label(s_pnl_main, &ui_font_14, 0x94a3b8);
+    label_text(l, T(STR_P_CLOCK_BRIGHT));
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, -142);
+    s_pnl_slider_ck = pnl_slider(s_pnl_main, 280, -118);
 
-    pnl_button(s_pnl_main, 148, 50, -78, -95, on_pnl_units, &s_pnl_units_lbl);
-    pnl_button(s_pnl_main, 148, 50, 78, -95, on_pnl_snooze, &s_pnl_snooze_lbl);
+    pnl_button(s_pnl_main, 108, 44, -114, -72, &ui_font_14, on_pnl_units, &s_pnl_units_lbl);
+    pnl_button(s_pnl_main, 108, 44, 0, -72, &ui_font_14, on_pnl_text, &s_pnl_text_lbl);
+    pnl_button(s_pnl_main, 108, 44, 114, -72, &ui_font_14, on_pnl_snooze, &s_pnl_snooze_lbl);
 
     s_pnl_status = make_label(s_pnl_main, &ui_font_16, 0xcbd5e1);
     lv_obj_set_width(s_pnl_status, 340);
     lv_label_set_long_mode(s_pnl_status, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_text_align(s_pnl_status, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_line_space(s_pnl_status, 4, 0);
-    lv_obj_align(s_pnl_status, LV_ALIGN_CENTER, 0, 15);
+    lv_obj_set_style_text_line_space(s_pnl_status, 3, 0);
+    lv_obj_align(s_pnl_status, LV_ALIGN_CENTER, 0, 12);
 
     lv_obj_t *lb;
-    pnl_button(s_pnl_main, 130, 46, -72, 118, on_pnl_about, &lb);
+    pnl_button(s_pnl_main, 128, 42, -70, 108, &ui_font_16, on_pnl_about, &lb);
     label_text(lb, T(STR_P_ABOUT));
-    pnl_button(s_pnl_main, 130, 46, 72, 118, on_pnl_restart, &s_pnl_restart_lbl);
+    pnl_button(s_pnl_main, 128, 42, 70, 108, &ui_font_16, on_pnl_restart, &s_pnl_restart_lbl);
 
     l = make_label(s_pnl_main, &ui_font_14, 0x64748b);
     label_text(l, "v" APP_VERSION);
-    lv_obj_align(l, LV_ALIGN_CENTER, 0, 166);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, 156);
     l = make_label(s_pnl_main, &ui_font_14, 0x475569);
     label_text(l, T(STR_P_CLOSE_HINT));
-    lv_obj_align(l, LV_ALIGN_CENTER, 0, 188);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, 178);
 
     // About: project, where it lives, who it builds on, licence, year.
     l = make_label(s_pnl_about, &ui_font_22, 0xffffff);
@@ -960,16 +1380,20 @@ static void panel_build(void)
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     label_text(l, about);
     lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
-    pnl_button(s_pnl_about, 130, 46, 0, 160, on_pnl_back, &lb);
+    pnl_button(s_pnl_about, 130, 46, 0, 160, &ui_font_16, on_pnl_back, &lb);
     label_text(lb, T(STR_P_BACK));
 }
 
 static void panel_refresh(void)
 {
-    if (!s_panel || !s_panel_open) return;
+    if (!s_panel || !s_panel_shown) return;
     char buf[64];
 
     label_text(s_pnl_units_lbl, T(s_cfg.show_units ? STR_P_UNITS_ON : STR_P_UNITS_OFF));
+    if (s_text_armed_ms && lv_tick_elaps(s_text_armed_ms) >= RESTART_ARM_MS) s_text_armed_ms = 0;
+    label_text(s_pnl_text_lbl, T(s_text_armed_ms ? STR_P_TEXT_RESTART
+                                 : (s_cfg.large_text ? STR_P_TEXT_LARGE : STR_P_TEXT_NORMAL)));
+    lv_obj_set_style_text_color(s_pnl_text_lbl, col(s_text_armed_ms ? 0xef4444 : 0xe2e8f0), 0);
     if (s_pinfo.snooze_left_s) {
         snprintf(buf, sizeof(buf), T(STR_P_SNOOZED), (unsigned)((s_pinfo.snooze_left_s + 59) / 60));
         label_text(s_pnl_snooze_lbl, buf);
@@ -1026,6 +1450,136 @@ void ui_set_panel_info(const ui_panel_info_t *info)
     panel_refresh();
 }
 
+// ------------------------------------------------------------- clock mode
+// fork.9 (owner, 10-12-2026): tap the clock for a full-screen clock. The time
+// almost the full width (130 px tabular digits, ~377 px for "00:00"), the
+// full date under it, temperature and humidity large, CO2 / PM2.5 / VOC
+// smaller on a lower line. A tap anywhere returns to the page underneath; a
+// drag down from the top still opens the panel. It never dims (owner): it
+// stays at clock_brightness, set from the panel or the web page.
+static lv_obj_t *s_ck_time, *s_ck_date, *s_ck_temp, *s_ck_hum;
+static lv_obj_t *s_ck_name[3], *s_ck_val[3];
+static char s_ck_time_str[8] = "--:--";
+static char s_ck_date_str[48];
+static lv_point_t s_ck_press;
+static bool s_ck_press_ignored;
+static const air_metric_t CK_SMALL[3] = {AIR_CO2, AIR_PM25, AIR_VOC};
+
+static void clock_refresh(void)
+{
+    if (!s_clock_view || !s_clock_on) return;
+    char buf[32], v[16];
+    label_text(s_ck_time, s_ck_time_str);
+    label_text(s_ck_date, s_ck_date_str);
+    // Temperature and humidity keep their units whatever the units toggle
+    // says, like the climate page.
+    fmt_value(v, sizeof(v), AIR_TEMP, s_last.v[AIR_TEMP]);
+    snprintf(buf, sizeof(buf), "%s C", v);
+    label_text(s_ck_temp, buf);
+    fmt_value(v, sizeof(v), AIR_HUM, s_last.v[AIR_HUM]);
+    snprintf(buf, sizeof(buf), "%s %%", v);
+    label_text(s_ck_hum, buf);
+    for (int i = 0; i < 3; i++) {
+        const air_metric_t m = CK_SMALL[i];
+        fmt_value(v, sizeof(v), m, s_last.v[m]);
+        label_text(s_ck_val[i], v);
+        text_color(s_ck_val[i], col(air_level_color(air_level(m, s_last.v[m]))));
+    }
+}
+
+static void on_ck_pressed(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *in = lv_indev_active();
+    if (in) lv_indev_get_point(in, &s_ck_press);
+    s_ck_press_ignored = s_alarm_on || s_dimmed; // that touch silences / wakes
+    panel_drag_press(&s_ck_press, !s_ck_press_ignored);
+}
+
+static void on_ck_pressing(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    panel_drag_move(&p);
+}
+
+static void on_ck_released(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    if (panel_drag_release(&p) || s_ck_press_ignored) return;
+    const int dx = p.x - s_ck_press.x, dy = p.y - s_ck_press.y;
+    if (dx > -TAP_MAX_MOVE && dx < TAP_MAX_MOVE && dy > -TAP_MAX_MOVE && dy < TAP_MAX_MOVE)
+        ui_clock_show(false);
+}
+
+static void clock_build(void)
+{
+    s_clock_view = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_clock_view);
+    lv_obj_set_size(s_clock_view, SCR_W, SCR_H);
+    lv_obj_set_style_bg_color(s_clock_view, col(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_clock_view, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(s_clock_view, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_clock_view, on_ck_pressed, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_clock_view, on_ck_pressing, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s_clock_view, on_ck_released, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_flag(s_clock_view, LV_OBJ_FLAG_HIDDEN);
+
+    // Time: 98 px line box centred at -75 (-124..-26). The circle is ~418 px
+    // wide at y = -124, the top of the digits.
+    s_ck_time = make_label(s_clock_view, &font_clock_big, 0xe2e8f0);
+    lv_obj_align(s_ck_time, LV_ALIGN_CENTER, 0, -75);
+    s_ck_date = make_label(s_clock_view, &ui_font_22, 0x94a3b8);
+    lv_obj_align(s_ck_date, LV_ALIGN_CENTER, 0, -2);
+
+    s_ck_temp = make_label(s_clock_view, &ui_font_48, 0xf59e0b);
+    lv_obj_align(s_ck_temp, LV_ALIGN_CENTER, -92, 54);
+    s_ck_hum = make_label(s_clock_view, &ui_font_48, 0x38bdf8);
+    lv_obj_align(s_ck_hum, LV_ALIGN_CENTER, 92, 54);
+
+    // The lower line: at y = +150 (bottom of the values) the circle is ~356
+    // px wide, so columns at +-108 with ~90 px values fit.
+    for (int i = 0; i < 3; i++) {
+        const int dx = (i - 1) * 108;
+        s_ck_name[i] = make_label(s_clock_view, &ui_font_14, 0x64748b);
+        label_text(s_ck_name[i], i18n_metric(CK_SMALL[i]));
+        lv_obj_align(s_ck_name[i], LV_ALIGN_CENTER, dx, 104);
+        s_ck_val[i] = value_unit_create(s_clock_view, &ui_font_22,
+                                        air_metric_unit_ui(CK_SMALL[i]), dx, 128, NULL);
+    }
+}
+
+void ui_clock_show(bool on)
+{
+    if (!s_clock_view || on == s_clock_on) return;
+    if (s_panel_shown) panel_close(false);
+    s_clock_on = on;
+    if (on) {
+        lv_obj_remove_flag(s_clock_view, LV_OBJ_FLAG_HIDDEN);
+        clock_refresh();
+    } else {
+        lv_obj_add_flag(s_clock_view, LV_OBJ_FLAG_HIDDEN);
+    }
+    ui_wake(); // undims if needed and applies current_brightness()
+    if (s_set_brightness) s_set_brightness(current_brightness());
+}
+
+bool ui_clock_is_on(void) { return s_clock_on; }
+
+void ui_set_date(int wday, int mday, int mon, int year)
+{
+    if (mday <= 0) s_ck_date_str[0] = '\0';
+    else i18n_format_date(s_ck_date_str, sizeof(s_ck_date_str), wday, mday, mon, year);
+    clock_refresh();
+}
+
 // ------------------------------------------------------------ swipes, taps
 // fork.7 (owner, 10-12-2026): page changes felt slow (~0.6 s) and short or
 // quick swipes often snapped back to the same page.
@@ -1060,7 +1614,6 @@ void ui_set_panel_info(const ui_panel_info_t *info)
 #define SWIPE_MIN_PX  25
 #define SWIPE_MIN_SHIFT 15
 #define EDGE_TAP_W    70
-#define TAP_MAX_MOVE  20   // more than this is not a tap
 #ifndef UI_SWIPE_LOG
 #define UI_SWIPE_LOG  1
 #endif
@@ -1069,9 +1622,8 @@ static bool s_tap_anim;        // the next page animation comes from a tap
 static uint32_t s_t_release;   // lv_tick at finger release (0 = none)
 static uint32_t s_t_anim;      // lv_tick when the page animation started
 
-static lv_point_t s_press_pt;
-static bool s_press_ignored;   // the press woke the screen / idle view / alarm
-static bool s_alarm_on;        // banner visible (set by ui_set_alarm)
+
+static bool pm_tap(const lv_point_t *p); // PM page focus (fork.9)
 
 static void on_tile_pressed(lv_event_t *e)
 {
@@ -1079,38 +1631,68 @@ static void on_tile_pressed(lv_event_t *e)
     lv_indev_t *in = lv_indev_active();
     if (in) lv_indev_get_point(in, &s_press_pt);
     s_press_ignored = s_dimmed || s_idle_shown || s_alarm_on;
+    panel_drag_press(&s_press_pt, !s_press_ignored); // fork.9 finger tracking
+}
+
+static void on_tile_pressing(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    panel_drag_move(&p);
+}
+
+static void on_tile_released(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    panel_drag_release(&p); // sets s_drag_consumed when it was a panel drag
+}
+
+// fork.9: the clock label's tap area (the label is not clickable, so swipes
+// and the panel drag that start on it still work).
+static bool on_clock_label(const lv_point_t *p)
+{
+    if (!s_status_time) return false;
+    lv_area_t a;
+    lv_obj_get_coords(s_status_time, &a);
+    return p->x >= a.x1 - 30 && p->x <= a.x2 + 30 && p->y >= a.y1 - 16 && p->y <= a.y2 + 16;
 }
 
 static void on_tile_clicked(lv_event_t *e)
 {
     (void)e;
     if (s_press_ignored) return;
+    if (s_drag_consumed) { s_drag_consumed = false; return; } // it was a panel drag
     lv_indev_t *in = lv_indev_active();
     if (!in) return;
     lv_point_t p;
     lv_indev_get_point(in, &p);
     const int dx = p.x - s_press_pt.x, dy = p.y - s_press_pt.y;
     const int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
-    // fork.8: drag down from the top part of the page opens the panel.
-    if (dy >= PANEL_DRAG_PX && ady > adx && s_press_pt.y < PANEL_OPEN_Y) {
-        panel_open();
-        return;
-    }
+    const bool tap = adx <= TAP_MAX_MOVE && ady <= TAP_MAX_MOVE;
+    if (tap && on_clock_label(&s_press_pt)) { ui_clock_show(true); return; }
+    if (tap && pm_tap(&s_press_pt)) return;
     if (s_cols < 2) return;
     int col;
     if (adx >= SWIPE_MIN_PX && adx > ady) {
         // A sideways swipe LVGL did not take as a scroll: no wrap, like swipes.
         col = s_cur_col + (dx < 0 ? 1 : -1);
         if (col < 0 || col >= s_cols) return;
-    } else if (adx <= TAP_MAX_MOVE && ady <= TAP_MAX_MOVE) {
+    } else if (tap) {
         if (p.x < EDGE_TAP_W) col = (s_cur_col + s_cols - 1) % s_cols;
         else if (p.x >= SCR_W - EDGE_TAP_W) col = (s_cur_col + 1) % s_cols;
         else return;
     } else {
-        return; // vertical drag: reserved for the swipe-down panel
+        return; // vertical drag: the panel handles it
     }
     s_t_release = lv_tick_get();
-    s_tap_anim = adx <= TAP_MAX_MOVE; // a real tap, not the sideways fallback
+    s_tap_anim = tap; // a real tap, not the sideways fallback
     lv_tileview_set_tile_by_index(s_tv, (uint32_t)col, 0, LV_ANIM_ON);
     s_tap_anim = false;
 }
@@ -1203,6 +1785,8 @@ void ui_init(air_history_t *hist, const ui_config_t *cfg,
         lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(tile, on_tile_pressed, LV_EVENT_PRESSED, NULL); // fork.7
         lv_obj_add_event_cb(tile, on_tile_clicked, LV_EVENT_CLICKED, NULL);
+        lv_obj_add_event_cb(tile, on_tile_pressing, LV_EVENT_PRESSING, NULL); // fork.9
+        lv_obj_add_event_cb(tile, on_tile_released, LV_EVENT_RELEASED, NULL); // fork.9
         switch (p) {
         case PAGE_SUMMARY: build_summary(tile); break;
         case PAGE_CO2:     build_co2(tile);     break;
@@ -1226,6 +1810,7 @@ void ui_init(air_history_t *hist, const ui_config_t *cfg,
 
     build_idle(scr);
     build_chrome(scr);
+    clock_build(); // fork.9, on the top layer under the panel
     panel_build(); // fork.8, on the top layer above the chrome
     layout_dots();
     update_dots();
@@ -1235,10 +1820,11 @@ void ui_init(air_history_t *hist, const ui_config_t *cfg,
 void ui_update(const air_sample_t *s)
 {
     s_last = *s;
-    // fork.8.1: hidden behind the blurred panel; updating would force a
-    // full-screen redraw + blur every second. The first tick after closing
-    // catches up.
-    if (s_panel_open) return;
+    // fork.8.1: hidden behind the blurred panel; with the live-blur fallback
+    // updating would force a full-screen redraw + blur every second. The
+    // panel's close catches up.
+    if (s_panel_shown) return;
+    clock_refresh(); // fork.9 (no-op unless clock mode is showing)
     char buf[48], buf2[16];
 
     // See CHART_REFRESH_TICKS.
@@ -1333,7 +1919,7 @@ void ui_update(const air_sample_t *s)
             label_text(s_pm_level, i18n_level(lvl));
             text_color(s_pm_level, col(air_level_color(lvl)));
 
-            if (charts) chart_refresh(s_pm_chart, s_pm_ser, AIR_PM25);
+            if (charts) pm_chart_refresh(); // fork.9: all four, focus on top
 
             static const air_metric_t otras[3] = {AIR_PM1, AIR_PM4, AIR_PM10};
             for (int i = 0; i < 3; i++) {
@@ -1379,6 +1965,9 @@ void ui_set_status(const char *time_str, bool wifi, bool mqtt, bool mqtt_configu
 {
     if (!s_status_time) return;
     label_text(s_status_time, time_str ? time_str : "");
+    // fork.9: clock mode shows the same time
+    snprintf(s_ck_time_str, sizeof(s_ck_time_str), "%s", time_str && time_str[0] ? time_str : "--:--");
+    clock_refresh();
 
     // fork.7: only problems are shown, in red (set in build_chrome).
     const char *net = !wifi ? T(STR_NO_WIFI) : (mqtt_configured && !mqtt) ? T(STR_NO_MQTT) : "";
@@ -1463,7 +2052,7 @@ void ui_wake(void)
     }
     if (s_dimmed) {
         s_dimmed = false;
-        if (s_set_brightness) s_set_brightness(s_cfg.brightness);
+        if (s_set_brightness) s_set_brightness(current_brightness());
     }
 }
 
@@ -1546,7 +2135,8 @@ void ui_tick_1s(void)
 
     if (s_dimmed && inactivo_ms < 1500) {
         ui_wake(); // there was a touch: turn on and go back to the previous page
-    } else if (timeout && !s_dimmed && s_idle_s >= timeout) {
+    } else if (timeout && !s_dimmed && !s_clock_on && s_idle_s >= timeout) {
+        // (fork.9: never in clock mode, owner's choice, even on battery)
         s_dimmed = true;
         panel_close(false); // fork.8: the panel never stays open on its own
         if (s_set_brightness) s_set_brightness(dim_to);

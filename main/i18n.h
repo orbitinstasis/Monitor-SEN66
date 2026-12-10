@@ -55,6 +55,11 @@ typedef enum {
     STR_P_NO_BATTERY,      // "none (USB)"
     STR_P_BASED_ON,        // "Based on Monitor-SEN66 by socquique"
     STR_P_LICENCE,         // "Licence"
+    // fork.9
+    STR_P_CLOCK_BRIGHT,    // "Clock brightness"
+    STR_P_TEXT_NORMAL,     // "Text: normal"
+    STR_P_TEXT_LARGE,      // "Text: large"
+    STR_P_TEXT_RESTART,    // "Restart to apply"
     STR_COUNT,
 } str_id_t;
 
@@ -72,3 +77,8 @@ const char *i18n_level(air_level_t lvl);
 // Name of a quantity. The particulate ones are not translated (PM2.5 is PM2.5
 // everywhere); the rest are.
 const char *i18n_metric(air_metric_t m);
+
+// fork.9: the full date for clock mode, e.g. "Thursday 10 December 2026",
+// "Jueves 10 de diciembre de 2026", "Donnerstag, 10. Dezember 2026".
+// wday 0 = Sunday (struct tm), mon 0 = January. Writes "" if out of range.
+void i18n_format_date(char *buf, unsigned len, int wday, int mday, int mon, int year);

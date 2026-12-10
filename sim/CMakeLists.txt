@@ -42,6 +42,7 @@ add_executable(sen66_sim
     ${REPO_ROOT}/main/fonts/font_de_28.c
     ${REPO_ROOT}/main/fonts/font_de_48.c
     ${REPO_ROOT}/main/fonts/font_clock_36.c
+    ${REPO_ROOT}/main/fonts/font_clock_big.c
 )
 target_include_directories(sen66_sim PRIVATE ${REPO_ROOT}/main)
 target_link_libraries(sen66_sim lvgl m)

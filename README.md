@@ -422,13 +422,25 @@ were on.
 |---|---|
 | Summary | Traffic-light ring with the worst pollutant and which metric is driving it |
 | CO₂ | Big value, 400–2400 ppm ring and a chart of the last hour |
-| Particulates | PM2.5 large with a ring and its curve behind; PM1.0 / PM4.0 / PM10 below |
+| Particulates | PM2.5 large with a ring; PM1.0 / PM4.0 / PM10 below; all four curves behind, tap a value to bring its curve forward (fork.9) |
 | Gases | VOC and NOx indices in two rings |
 | Climate | Temperature and humidity, with both curves overlaid on their own scales |
 | Noise | Level in dB with a 30–90 ring and a chart; see the calibration notes |
 
 On AMOLED black is a pixel turned off, so the black background costs nothing
 and dimming on inactivity really saves power.
+
+**Swipe-down panel** (fork.8/9): drag down from the top part of any page; the
+panel follows your finger and opens if you let go past about 60 px. Drag it
+up to close. It holds brightness and clock brightness sliders, Units, Text
+size (large text restarts the device, so it needs a second tap) and Snooze,
+a status summary, About and Restart (two taps).
+
+**Clock mode** (fork.9): tap the clock at the top of any page. Big time, the
+full date, temperature and humidity large, CO2 / PM2.5 / VOC smaller. Tap
+anywhere to go back. It never dims, even on battery: it stays at the clock
+brightness set in the panel or the web page. It can also be the start-up
+view (web panel, Display, "Show at start-up").
 
 **Power indicator**: at the bottom of the ring, just below the charts. On
 battery: a battery symbol showing the level, and the percentage. Plugged in:
@@ -750,6 +762,31 @@ This fork's changes have been unit-tested on a PC (alarm logic, history CSV
 endpoint, web panel JavaScript) but **not yet built with ESP-IDF or run on the
 device**.
 
+### Sources for the help texts
+
+The "?" bubbles in the web panel ("Right now" and the alarm table share one
+set of texts, `AB` in `main/webcfg.c`) rely on:
+
+- WHO global air quality guidelines (2021): PM2.5 5 ug/m3 annual and 15
+  ug/m3 24-hour; PM10 15 annual and 45 24-hour. Summarised by
+  [COMEAP](https://www.gov.uk/government/publications/comeap-statement-response-to-who-air-quality-guidelines-2021).
+- UK government CO2 monitoring factsheet (under 800 ppm good, 800-1500
+  adequate) and the HSE guidance on
+  [using CO2 monitors](https://www.hse.gov.uk/ventilation/using-co2-monitors.htm).
+- [WHO Housing and health guidelines (2018)](https://www.ncbi.nlm.nih.gov/books/NBK535294/):
+  18 C minimum indoors in the cold season; no demonstrable risk between 18
+  and 24 C for healthy sedentary people.
+- Sensirion's notes on the VOC index (100 = moving average of the past 24 h)
+  and the NOx index (the 24 h offset is mapped to 1).
+- Relative humidity 40-60 %: Sterling et al. 1986, "Indirect health effects
+  of relative humidity in indoor environments"
+  ([PubMed 3709462](https://pubmed.ncbi.nlm.nih.gov/3709462/)).
+- ABS emissions (ultrafine particles and VOCs such as styrene): e.g. Azimi,
+  Fazli and Stephens, "Predicting concentrations of ultrafine particles and
+  volatile organic compounds resulting from desktop 3D printer operation"
+  ([CDC stacks](https://stacks.cdc.gov/view/cdc/207601)), and the NIOSH ABS
+  chamber study ([PubMed 28440728](https://pubmed.ncbi.nlm.nih.gov/28440728/)).
+
 ## Licence
 
 **[PolyForm Noncommercial 1.0.0](LICENSE).** You can use, modify and share it
@@ -802,6 +839,74 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 at version **1.7.3** (`main/version.h`), taken as a source snapshot (ZIP, no
 git history) in December 2026. To see exactly what this fork changed, diff
 against upstream 1.7.3.
+
+### [1.7.3-fork.9] - 2026-12-10
+
+Clock mode, a smoother swipe-down panel, the PM chart focus, large text, the
+reminder ring, and web panel help and history overlay. Checked on the PC:
+host tests (with new reminder-ring cases), scripted touch test (32 cases),
+headless renders of every page in both text sizes, clock mode, the panel
+with the frozen and the live backdrop, and a browser run of the web page
+with mocked data. Not yet flashed.
+
+**Before building:** delete `sdkconfig` once (not `sdkconfig.defaults`). It
+is regenerated with `CONFIG_LV_USE_SNAPSHOT=y`, which the frozen panel
+background needs. Without that it still builds and works, with the fork.8.1
+live blur, and the boot log says so.
+
+#### Added
+- **Clock mode.** Tap the clock: full-screen time (130 px tabular digits,
+  generated from LVGL's Montserrat by `tools/gen_clock_font.py`, ~37 KB of
+  flash), the full date in the screen language, temperature and humidity
+  large, CO2 / PM2.5 / VOC smaller. A tap anywhere returns to the page
+  underneath; a drag down from the top opens the panel over it. It never
+  dims, by the owner's choice, even on battery (the battery lasts less in
+  clock mode). Brightness: `clock_brightness` (new setting, default 40),
+  from a second slider in the panel or the web page. Files: `main/ui.c`,
+  `main/ui.h` (`ui_clock_show`, `ui_set_date`), `main/i18n.c/.h` (day and
+  month names, `i18n_format_date`), `main/fonts/font_clock_big.c` (new),
+  `tools/gen_clock_font.py` (new), `main/app_main.c`, CMake lists.
+- **Reminder ring.** An alert that trips during a snooze or the quiet period
+  after a silence stays latched until the reading drops below Re-arm, so
+  when the snooze ended with the air still bad nothing rang (owner's fork.8
+  test 8). Now it rings once at that moment. Threshold rules only. File:
+  `main/app_main.c` (`alarm_check`), tests in `test/host/harness_alarm.c`.
+- **PM chart focus.** All four PM curves on one chart with one shared scale;
+  the focused one in full colour on top, the rest dimmed. Tap PM1.0, PM4.0,
+  PM10 or the big PM2.5 to focus it; tapping the focused one does nothing.
+  A coloured dot beside each name shows its curve's hue; the numbers keep
+  their traffic-light colours. Resets to PM2.5 on restart. File: `main/ui.c`.
+- **Default page** (web panel, Display, "Show at start-up"), including clock
+  mode. New setting `default_page`. Files: `main/settings.c/.h`,
+  `main/webcfg.c`, `main/app_main.c`.
+- **Large text** (web panel checkbox and a panel button): secondary values
+  22 -> 28 px, small names and captions 14 -> 16 px (summary and PM minis,
+  idle view, gases page). Applied on a restart. New setting `large_text`.
+  Files: `main/ui.c` (`val_font`, `name_font`), settings, web panel.
+- **Web panel "?" help** beside every reading in Right now, sharing one set
+  of texts with the alarm table (what it measures, why it matters, a sourced
+  good range). Sources listed in the README. File: `main/webcfg.c`.
+- **Web history:** "Show PM1.0, PM2.5, PM4.0 and PM10 together" overlays the
+  four curves on one scale in the screen's PM hues; PM4.0 added to the
+  dropdown. File: `main/webcfg.c`.
+
+#### Changed
+- **Swipe-down panel follows the finger** and opens if released past 60 px,
+  otherwise springs back; dragging it up closes it the same way.
+- **Frozen panel background:** one blurred picture of the screen (or of clock
+  mode) taken when the panel starts to appear, instead of re-blurring every
+  frame; about 470 KB of PSRAM, allocated by `app_main`. Falls back to the
+  live blur when `LV_USE_SNAPSHOT` is off. Files: `main/ui.c`
+  (`backdrop_capture`, `bd_blur`), `main/app_main.c`, `sdkconfig.defaults`.
+- Panel layout: a clock brightness slider and a three-button row (Units,
+  Text, Snooze). Both sliders preview live and return to the current mode's
+  level on release.
+- Web panel Display section: clock mode brightness (live preview, not floored
+  by Minimum brightness), Show at start-up, Large text. `/api/brightness`
+  takes `raw=1` for the clock preview.
+- Simulator: `CLOCK=1`, `LARGE=1`, `NOUNITS=1`, `LIVEBLUR=1`; captures with
+  `PANEL` or `CLOCK` also save `frame_N.bmp`. File: `sim/main.c`.
+- `APP_VERSION` is `1.7.3-fork.9`.
 
 ### [1.7.3-fork.8.1] - 2026-12-10
 

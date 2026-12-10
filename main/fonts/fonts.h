@@ -15,5 +15,7 @@ extern lv_font_t ui_font_14, ui_font_16, ui_font_22, ui_font_28, ui_font_48;
 
 // fork.7.1: the clock (digits and ':' only, so no fallback copy needed).
 extern const lv_font_t font_clock_36;
+// fork.9: clock mode, 130 px digits and ':' (tools/gen_clock_font.py).
+extern const lv_font_t font_clock_big;
 
 void ui_fonts_init(void);

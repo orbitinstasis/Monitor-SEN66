@@ -9,9 +9,9 @@ typedef uint32_t lv_part_t; typedef uint32_t lv_style_selector_t; typedef uint8_
 typedef struct { lv_color_t color; } lv_chart_series_t;
 typedef enum { LV_CHART_AXIS_PRIMARY_Y=0, LV_CHART_AXIS_SECONDARY_Y=1 } lv_chart_axis_t;
 typedef enum { LV_CHART_TYPE_LINE=1 } lv_chart_type_t; typedef enum { LV_CHART_UPDATE_MODE_SHIFT=0 } lv_chart_update_mode_t;
-typedef enum { LV_ALIGN_CENTER=9, LV_ALIGN_BOTTOM_MID=5, LV_ALIGN_OUT_BOTTOM_MID=15 } lv_align_t;
+typedef enum { LV_ALIGN_CENTER=9, LV_ALIGN_BOTTOM_MID=5, LV_ALIGN_OUT_BOTTOM_MID=15, LV_ALIGN_OUT_LEFT_MID=17 } lv_align_t;
 typedef enum { LV_ANIM_OFF=0, LV_ANIM_ON=1 } lv_anim_enable_t; typedef enum { LV_DIR_HOR=3 } lv_dir_t;
-typedef enum { LV_EVENT_PRESSED=1, LV_EVENT_CLICKED=7, LV_EVENT_RELEASED=8, LV_EVENT_SCROLL_BEGIN=10, LV_EVENT_SCROLL_END=11, LV_EVENT_SCROLL_THROW_BEGIN=12, LV_EVENT_VALUE_CHANGED=35 } lv_event_code_t;
+typedef enum { LV_EVENT_PRESSED=1, LV_EVENT_PRESSING=2, LV_EVENT_CLICKED=7, LV_EVENT_RELEASED=8, LV_EVENT_SCROLL_BEGIN=10, LV_EVENT_SCROLL_END=11, LV_EVENT_SCROLL_THROW_BEGIN=12, LV_EVENT_VALUE_CHANGED=35 } lv_event_code_t;
 typedef enum { LV_OBJ_FLAG_HIDDEN=1, LV_OBJ_FLAG_CLICKABLE=2, LV_OBJ_FLAG_SCROLLABLE=16 } lv_obj_flag_t;
 typedef enum { LV_SCROLLBAR_MODE_OFF=0 } lv_scrollbar_mode_t; typedef enum { LV_TEXT_ALIGN_CENTER=2 } lv_text_align_t;
 #define LV_PART_MAIN 0x000000u
@@ -88,3 +88,9 @@ void lv_obj_set_width(lv_obj_t*,int32_t); void lv_obj_set_ext_click_area(lv_obj_
 void lv_obj_set_style_shadow_width(lv_obj_t*,int32_t,lv_style_selector_t); void lv_obj_set_style_text_line_space(lv_obj_t*,int32_t,lv_style_selector_t);
 /* fork.8.1: backdrop blur */
 void lv_obj_set_style_blur_radius(lv_obj_t*,int32_t,lv_style_selector_t); void lv_obj_set_style_blur_backdrop(lv_obj_t*,bool,lv_style_selector_t);
+/* fork.9: clock mode, PM focus, finger tracking, backdrop */
+typedef struct { int32_t x1, y1, x2, y2; } lv_area_t;
+#define LV_MIN(a,b) ((a)<(b)?(a):(b))
+void lv_chart_refresh(lv_obj_t*); void lv_chart_set_series_color(lv_obj_t*,lv_chart_series_t*,lv_color_t);
+void *lv_event_get_target(lv_event_t*); lv_obj_t *lv_image_create(lv_obj_t*);
+void lv_obj_get_coords(const lv_obj_t*,lv_area_t*); void lv_obj_set_pos(lv_obj_t*,int32_t,int32_t);

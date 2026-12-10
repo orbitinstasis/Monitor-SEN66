@@ -70,6 +70,9 @@ void settings_defaults(settings_t *s)
     s->brightness_min = SETTINGS_BRIGHTNESS_MIN_DEFAULT;
     s->alarm_quiet_min = ALARM_QUIET_DEFAULT_MIN;
     s->show_units = true;
+    s->clock_brightness = SETTINGS_CLOCK_BRIGHTNESS_DEFAULT;
+    s->default_page = 0;
+    s->large_text = false;
 }
 
 static uint16_t clamp_u16(uint16_t v, uint16_t lo, uint16_t hi)
@@ -97,6 +100,11 @@ void settings_sanitize_display(settings_t *s)
     if (s->brightness_min > SETTINGS_BRIGHTNESS_MIN_MAX) s->brightness_min = SETTINGS_BRIGHTNESS_MIN_MAX;
     if (s->brightness < s->brightness_min) s->brightness = s->brightness_min;
     if (s->brightness < 1) s->brightness = 1; // brightness_min may be 0
+    // fork.9: clock mode never dims, so 0 would be a black screen that looks
+    // broken; it is not floored by brightness_min (a bedside clock may want
+    // to be very dim).
+    if (s->clock_brightness < 1) s->clock_brightness = 1;
+    if (s->default_page > SETTINGS_PAGE_CLOCK) s->default_page = 0;
 }
 
 esp_err_t settings_load(void)

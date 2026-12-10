@@ -3,6 +3,7 @@
 // as sim/build_headless/swipe_test; every line should match its "expect".
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <math.h>
 #include "lvgl.h"
 #include "air.h"
@@ -31,6 +32,7 @@ static void vdrag(int x){vdragy(x,250,160);}
 static void swipey(int x0,int x1,int y,int steps){P.x=x0;P.y=y;PR=true;run(32);
   for(int i=1;i<=steps;i++){P.x=x0+(x1-x0)*i/steps;run(16);} PR=false; run(5);}
 static void tap(int x){P.x=x;P.y=233;PR=true;run(60);PR=false;run(10);}
+static void tapxy(int x,int y){P.x=x;P.y=y;PR=true;run(60);PR=false;run(10);}
 int main(void){
   lv_init(); lv_tick_set_cb(tick); ui_fonts_init();
   lv_display_t*d=lv_display_create(466,466); static uint8_t buf[466*466*4];
@@ -38,7 +40,9 @@ int main(void){
   lv_indev_t*in=lv_indev_create(); lv_indev_set_type(in,LV_INDEV_TYPE_POINTER); lv_indev_set_read_cb(in,rd);
   air_history_init(&H,60);
   ui_config_t c={.pages_mask=0x1F,.chart_span_min=60,.brightness=200,.night_brightness=20,.screen_timeout_s=0,.show_units=true};
-  ui_init(&H,&c,NULL); run(200);
+  ui_init(&H,&c,NULL);
+  static uint8_t *bd; bd=malloc(ui_backdrop_bytes()); ui_set_backdrop_buffer(bd,ui_backdrop_bytes()); /* fork.9 frozen backdrop */
+  run(200);
   swipe(300,240,15); run(600); printf("60px slow swipe: page %d (expect 1)\n",page()); swipe(150,210,15); run(600);
   swipe(300,280,3); run(600); printf("20px swipe (below threshold): page %d (expect 0)\n",page());
   swipe(300,250,3); uint32_t t0=g_ms; int pg=-1; while(g_ms-t0<1000){run(5); if(scrollx()==466){pg=page();break;}}
@@ -65,6 +69,23 @@ int main(void){
   vdragy(233,330,-120); run(400); printf("swipe up on the panel: panel %d (expect 0)\n",ui_panel_is_open());
   vdragy(233,260,120); run(400); printf("drag down from the middle: panel %d (expect 0)\n",ui_panel_is_open());
   vdragy(233,100,20); run(400); printf("short drag down from the top: panel %d (expect 0)\n",ui_panel_is_open());
+  /* fork.9: finger tracking. Half-way and released: it springs back. */
+  vdragy(233,100,40); run(400); printf("drag down 40 px and release: panel %d (expect 0)\n",ui_panel_is_open());
+  /* fork.9: clock mode */
+  tapxy(233,81); run(300); printf("tap the clock: clock mode %d (expect 1)\n",ui_clock_is_on());
+  tapxy(400,233); run(300); printf("tap in clock mode: clock mode %d (expect 0), page %d (expect 0)\n",ui_clock_is_on(),page());
+  tapxy(233,81); run(300); vdragy(233,90,140); run(400);
+  printf("drag down in clock mode: panel %d (expect 1), clock mode %d (expect 1)\n",ui_panel_is_open(),ui_clock_is_on());
+  vdragy(233,330,-140); run(400); tapxy(233,300); run(300);
+  printf("close panel, tap: panel %d (expect 0), clock mode %d (expect 0)\n",ui_panel_is_open(),ui_clock_is_on());
+  /* fork.9: PM focus (page 2) */
+  tap(440); run(300); tap(440); run(300);
+  printf("on the PM page: page %d (expect 2), focus %d (expect 1)\n",page(),ui_debug_pm_focus());
+  tapxy(233-112,233+75); run(300); printf("tap PM1.0: focus %d (expect 0), page %d (expect 2)\n",ui_debug_pm_focus(),page());
+  tapxy(233-112,233+75); run(300); printf("tap PM1.0 again: focus %d (expect 0)\n",ui_debug_pm_focus());
+  tapxy(233+112,233+90); run(300); printf("tap PM10: focus %d (expect 3)\n",ui_debug_pm_focus());
+  tapxy(233,233-50); run(300); printf("tap the big PM2.5: focus %d (expect 1)\n",ui_debug_pm_focus());
+  tap(20); run(300); tap(20); run(300);
   ui_set_alarm(true,"x"); tap(440); run(600); printf("edge tap while the alarm rings: page %d (expect 0)\n",page()); ui_set_alarm(false,"");
   
   return 0; }

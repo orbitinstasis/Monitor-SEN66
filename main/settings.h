@@ -87,7 +87,16 @@ typedef struct {
                               // screen); the dimmed brightness is not limited
     uint16_t alarm_quiet_min; // quiet period after a silence (alarm_config.h)
     bool show_units;          // units next to the readings on the screen
+
+    // fork.9
+    uint8_t clock_brightness; // clock mode never dims; it stays at this level
+    uint8_t default_page;     // page shown at boot: 0..5 = page index,
+                              // SETTINGS_PAGE_CLOCK = clock mode
+    bool large_text;          // bigger secondary values on the screen
 } settings_t;
+
+#define SETTINGS_PAGE_CLOCK 6            // default_page value for clock mode
+#define SETTINGS_CLOCK_BRIGHTNESS_DEFAULT 40
 
 // Lowest value accepted for brightness_min, and its default.
 #define SETTINGS_BRIGHTNESS_MIN_DEFAULT 10
