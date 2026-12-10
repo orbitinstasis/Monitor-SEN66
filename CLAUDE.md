@@ -684,14 +684,32 @@ sending it. LVGL's `lv_snapshot` of the screen never includes the top layer.
   (pages were off-centre), ring 460, clickable charts/containers swallowed
   presses (short swipes snapped back), 120 ms page animation + serial timing
   log, 36 px clock.
-- fork.8 = swipe-down panel (brightness, units/large-text toggles, snooze,
+- fork.8 (done, 10-12-2026, not yet flashed) = swipe-down panel. Open:
+  drag down from above y=-60, >=40 px. Brightness (live, saved 5 s after the
+  last change by sensor_task via `panel_save_request()`), Units toggle
+  (live via `unit_register`), Snooze 1 h, status, About, Restart (2 taps),
+  version. Web footer with the same About text. Tap anim 180 / swipe 120,
+  SWIPE_MIN_PX 25 + SWIPE_MIN_SHIFT 15. Deferred from the plan: large-text
+  toggle (fork.9), Tapo state (needs tracked state, comes with printer
+  automation).
+- Original fork.8 plan: swipe-down panel (brightness, units/large-text toggles, snooze,
   WiFi/sensor/battery/Tapo, restart) **plus an About button** (owner,
   10-12-2026): project name, fork URL github.com/orbitinstasis/Monitor-SEN66,
   upstream credit (socquique/Monitor-SEN66), year, version, and the licence
   (PolyForm Noncommercial 1.0.0, whose "Required Notice" lines must be kept).
   The same About text as a footer at the bottom of the web page.
-  Still open after fork.7.1: owner felt swipes ~0.4 s vs ~0.2 s for edge taps;
-  ask for the `ui: page change` serial lines before changing more.
+  fork.7.1 device test (10-12-2026): all passed. Serial log: release->anim
+  0-10 ms, anim 135-190 ms for a 120 ms setting, so the slowness is frame
+  rate (each frame is a full 466x466 redraw through the PSRAM buffer, ~30-60
+  ms), not timing; owner sees it as "chunks". Do not tune timings further;
+  revisit with the PSRAM vs internal buffer review. For fork.8, two small
+  items: (1) edge taps back to 180 ms (120 felt too fast on taps; keep 120
+  for swipes); (2) a swipe released early sometimes snaps back while holding
+  at the end always completes: likely the last touch points before lift are
+  missed at low frame rate, so the measured dx is short. Cheap fix: also
+  count the swipe if the page has already moved >= ~15 px in that
+  direction, and/or SWIPE_MIN_PX 35 -> 25. Owner: "we're over engineering
+  it", keep it small.
 - fork.9 = PM chart focus, large text, help bubbles, default page, web
   history multi-metric.
 - then the setup screen + WPA2 setup AP; then Bambu phases 1-3.

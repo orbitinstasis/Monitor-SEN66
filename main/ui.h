@@ -26,6 +26,7 @@ typedef struct {
     uint16_t screen_timeout_s; // 0 = never dim
     bool show_idle_noise;      // show the noise value on the idle view (fork)
     bool show_units;           // units next to the readings (fork.6)
+    uint8_t brightness_min;    // floor for the panel's brightness slider (fork.8)
 } ui_config_t;
 
 // `hist` must stay alive as long as the UI exists (it reads it when
@@ -73,3 +74,38 @@ void ui_wake(void);
 // shown above "tap to silence". NULL or "" shows the plain "ALARM - tap to
 // silence" (test alarm). Cheap to call every tick: it only redraws on change.
 void ui_set_alarm(bool ringing, const char *reason);
+
+// ---------------------------------------------------------------- fork.8
+// Swipe-down panel: opened by dragging down from the top part of any page,
+// closed by swiping up on it (or automatically when the screen dims). It
+// carries brightness, the units toggle, alarm snooze, a status summary,
+// About and Restart. The platform side stays out of ui.c: what the panel
+// shows comes in through ui_set_panel_info() and what it does goes out
+// through these callbacks. Persisting changes is the caller's job, and must
+// not happen in the LVGL context (NVS writes freeze both cores ~1 s).
+typedef struct {
+    void (*brightness_changed)(uint8_t level); // slider released
+    void (*units_changed)(bool show);
+    void (*snooze)(uint32_t minutes);          // 0 = cancel the snooze
+    void (*restart)(void);
+} ui_panel_cb_t;
+
+typedef struct {
+    bool wifi;
+    const char *ssid;          // configured network; "" = none
+    const char *ip;            // "" = none
+    int rssi;                  // dBm, 0 = unknown
+    bool mqtt_configured, mqtt;
+    const char *sensor_msg;    // "" when the sensor is fine, else the problem
+    int bat_pct;               // -1 = no battery
+    bool charging, usb;
+    uint32_t snooze_left_s;    // 0 = not snoozed
+} ui_panel_info_t;
+
+void ui_set_panel_callbacks(const ui_panel_cb_t *cb);
+// Call once per second (cheap while the panel is closed: it only copies).
+void ui_set_panel_info(const ui_panel_info_t *info);
+bool ui_panel_is_open(void);
+// Opens (1 = main view, 2 = About) or closes (0) the panel from code, without
+// animation. The simulator uses it for captures (PANEL=1 / PANEL=about).
+void ui_panel_set_open(int view);

@@ -22,6 +22,7 @@
 #include "esp_log.h"
 #include "esp_pm.h"
 #include "esp_lvgl_port.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -374,6 +375,62 @@ static void recal_set_msg(const char *m)
 
 static volatile bool s_fanclean_req;   // manual fan clean pending
 
+// fork.8: settings changed from the swipe-down panel (brightness, units).
+// They are already applied in RAM; this asks sensor_task to write them to NVS
+// PANEL_SAVE_DELAY_MS after the last change. Never from the LVGL context: an
+// NVS write freezes both cores for ~1 s. Debounced so dragging the slider
+// back and forth costs one write.
+// Milliseconds in a uint32_t on purpose: written by the LVGL task and read by
+// sensor_task, and a 32-bit store is atomic on this chip where a 64-bit one is
+// not. Compared by signed difference, so the 49-day wrap does not matter.
+#define PANEL_SAVE_DELAY_MS 5000
+static volatile uint32_t s_panel_save_due_ms; // 0 = nothing pending
+
+static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+static void panel_save_request(void)
+{
+    s_panel_save_due_ms = (now_ms() + PANEL_SAVE_DELAY_MS) | 1; // never 0
+}
+
+static void panel_brightness_changed(uint8_t level)
+{
+    settings_get()->brightness = level;
+    settings_sanitize_display(settings_get()); // keeps it >= brightness_min
+    panel_save_request();
+}
+
+static void panel_units_changed(bool show)
+{
+    settings_get()->show_units = show;
+    panel_save_request();
+}
+
+static void panel_snooze(uint32_t minutes)
+{
+    ESP_LOGI(TAG, "panel: %s", minutes ? "alarms snoozed" : "snooze cancelled");
+    sound_snooze(minutes);
+}
+
+static void panel_reboot_task(void *arg)
+{
+    (void)arg;
+    // A pending panel change is written first, so a restart right after
+    // moving the slider does not lose it.
+    if (s_panel_save_due_ms) {
+        s_panel_save_due_ms = 0;
+        settings_save();
+    }
+    vTaskDelay(pdMS_TO_TICKS(300));
+    esp_restart();
+}
+
+static void panel_restart(void)
+{
+    ESP_LOGW(TAG, "panel: restart requested");
+    xTaskCreate(panel_reboot_task, "reboot", 4096, NULL, 5, NULL); // room for an NVS write
+}
+
 static bool recal_request(uint16_t ppm)
 {
     if (ppm < 400 || ppm > 2000) return false;
@@ -548,6 +605,14 @@ static void sensor_task(void *arg)
             s_recal_ppm = 0;
         }
 
+        // fork.8: deferred save of swipe-down panel changes
+        const uint32_t due = s_panel_save_due_ms;
+        if (due && (int32_t)(now_ms() - due) >= 0) {
+            s_panel_save_due_ms = 0;
+            ESP_LOGI(TAG, "panel: saving settings");
+            settings_save();
+        }
+
         if (s_fanclean_req) {
             ESP_LOGI(TAG, "manual fan clean");
             const esp_err_t e = fan_clean_run();
@@ -717,6 +782,20 @@ static void ui_timer_cb(lv_timer_t *t)
                   settings_get()->mqtt_uri[0] != '\0', msg, bat_pct, charging, usb);
     ui_set_on_battery(s_on_battery);
 
+    // fork.8: what the swipe-down panel shows (cheap while it is closed)
+    const ui_panel_info_t pi = {
+        .wifi = net_state() == NET_CONNECTED,
+        .ssid = settings_get()->wifi_ssid,
+        .ip = net_ip(),
+        .rssi = net_rssi(),
+        .mqtt_configured = settings_get()->mqtt_uri[0] != '\0',
+        .mqtt = ha_mqtt_connected(),
+        .sensor_msg = msg,
+        .bat_pct = bat_pct, .charging = charging, .usb = usb,
+        .snooze_left_s = sound_snooze_left_s(),
+    };
+    ui_set_panel_info(&pi);
+
     // Touch to silence the alarm. LVGL resets its inactivity timer on every
     // touch, so a touch after the ring started shows up as an inactivity time
     // shorter than the time since we first saw the ring. ui_wake() also marks
@@ -834,9 +913,17 @@ void app_main(void)
         .brightness = cfg->brightness,
         .night_brightness = cfg->night_brightness,
         .screen_timeout_s = cfg->screen_timeout_s,
+        .brightness_min = cfg->brightness_min,
+    };
+    const ui_panel_cb_t panel_cb = {
+        .brightness_changed = panel_brightness_changed,
+        .units_changed = panel_units_changed,
+        .snooze = panel_snooze,
+        .restart = panel_restart,
     };
     lvgl_port_lock(0);
     ui_init(s_hist, &uicfg, display_set_brightness);
+    ui_set_panel_callbacks(&panel_cb);
     lv_timer_create(ui_timer_cb, 1000, NULL);
     lvgl_port_unlock();
 

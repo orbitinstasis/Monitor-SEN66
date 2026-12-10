@@ -25,7 +25,8 @@ static void swipe(int x0,int x1,int steps){P.x=x0;P.y=233;PR=true;run(32);
 static void diag(int x0,int x1,int steps){P.x=x0;P.y=233;PR=true;run(32);
   P.y=253;run(16);P.y=273;run(16); for(int i=1;i<=steps;i++){P.x=x0+(x1-x0)*i/steps;P.y=273+i;run(16);} PR=false; run(5);}
 // vertical drag (future swipe-down panel): must not change page
-static void vdrag(int x){P.x=x;P.y=150;PR=true;run(32);for(int i=1;i<=8;i++){P.y=150+i*20;run(16);}PR=false;run(5);}
+static void vdragy(int x,int y0,int dy){P.x=x;P.y=y0;PR=true;run(32);for(int i=1;i<=8;i++){P.y=y0+dy*i/8;run(16);}PR=false;run(5);}
+static void vdrag(int x){vdragy(x,250,160);}
 // fork.7.1: same as swipe() but at a given height (y=333 is the chart band)
 static void swipey(int x0,int x1,int y,int steps){P.x=x0;P.y=y;PR=true;run(32);
   for(int i=1;i<=steps;i++){P.x=x0+(x1-x0)*i/steps;run(16);} PR=false; run(5);}
@@ -58,6 +59,12 @@ int main(void){
   tap(233); run(300); swipey(300,240,333,15); run(600); printf("60px slow swipe on the chart band: page %d (expect 2)\n",page());
   tap(233); run(300); swipey(150,200,333,3); run(600); printf("50px swipe right on the chart band: page %d (expect 1)\n",page());
   swipe(150,250,4); run(600);
+  /* fork.8: swipe-down panel */
+  vdragy(233,100,120); run(400); printf("drag down from the top: panel %d (expect 1), page %d (expect 0)\n",ui_panel_is_open(),page());
+  tap(440); run(400); printf("edge tap with the panel open: page %d (expect 0)\n",page());
+  vdragy(233,330,-120); run(400); printf("swipe up on the panel: panel %d (expect 0)\n",ui_panel_is_open());
+  vdragy(233,260,120); run(400); printf("drag down from the middle: panel %d (expect 0)\n",ui_panel_is_open());
+  vdragy(233,100,20); run(400); printf("short drag down from the top: panel %d (expect 0)\n",ui_panel_is_open());
   ui_set_alarm(true,"x"); tap(440); run(600); printf("edge tap while the alarm rings: page %d (expect 0)\n",page()); ui_set_alarm(false,"");
   
   return 0; }

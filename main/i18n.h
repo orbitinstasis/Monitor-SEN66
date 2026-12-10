@@ -32,6 +32,29 @@ typedef enum {
     STR_ALARM_JUMP,        // "VOC jump" (fork.6)
     STR_TAP_SILENCE,       // "tap to silence" (fork.6, banner second line)
     STR_NO_MQTT,           // "no mqtt" (fork.7, status line)
+    // fork.8: swipe-down panel
+    STR_P_BRIGHTNESS,      // "Brightness"
+    STR_P_UNITS_ON,        // "Units: on"
+    STR_P_UNITS_OFF,       // "Units: off"
+    STR_P_SNOOZE,          // "Snooze 1 h"
+    STR_P_SNOOZED,         // "Snoozed %u min" (contains a %u)
+    STR_P_ABOUT,           // "About"
+    STR_P_RESTART,         // "Restart"
+    STR_P_RESTART_SURE,    // "Tap again"
+    STR_P_BACK,            // "Back"
+    STR_P_CLOSE_HINT,      // "swipe up to close"
+    STR_P_WIFI,            // "WiFi"
+    STR_P_NOT_CONNECTED,   // "not connected"
+    STR_P_CONNECTED,       // "connected"
+    STR_P_NOT_SET,         // "not set"
+    STR_P_SENSOR,          // "Sensor"
+    STR_P_OK,              // "OK"
+    STR_P_BATTERY,         // "Battery"
+    STR_P_CHARGING,        // "charging"
+    STR_P_PLUGGED,         // "plugged in"
+    STR_P_NO_BATTERY,      // "none (USB)"
+    STR_P_BASED_ON,        // "Based on Monitor-SEN66 by socquique"
+    STR_P_LICENCE,         // "Licence"
     STR_COUNT,
 } str_id_t;
 

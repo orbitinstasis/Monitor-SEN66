@@ -291,6 +291,13 @@ static const char k_page[] =
 "<button type=button onclick=restore()>Restore</button>\n"
 "<div id=bkmsg class=hint></div></div>\n"
 "\n"
+/* fork.8: About, same content as the screen's swipe-down panel */
+"<footer style='margin:28px 0 8px;text-align:center;color:#64748b;font-size:12.5px;line-height:1.7'>\n"
+"<b style='color:#94a3b8'>" APP_NAME "</b> v" APP_VERSION " &middot; air quality monitor for 3D printer fume extraction (AirRing)<br>\n"
+"<a style='color:#94a3b8' href='https://github.com/orbitinstasis/Monitor-SEN66' target=_blank rel=noopener>github.com/orbitinstasis/Monitor-SEN66</a><br>\n"
+"Based on <a style='color:#94a3b8' href='https://github.com/socquique/Monitor-SEN66' target=_blank rel=noopener>Monitor-SEN66</a> by socquique<br>\n"
+"Licence: <a style='color:#94a3b8' href='https://polyformproject.org/licenses/noncommercial/1.0.0' target=_blank rel=noopener>PolyForm Noncommercial 1.0.0</a> &middot; 2026<br>\n"
+"Not a certified measuring instrument.</footer>\n"
 "<script>\n"
 "const M={co2:['CO2','ppm',0],pm1:['PM1.0','ug/m3',1],pm25:['PM2.5','ug/m3',1],\n"
 "pm4:['PM4.0','ug/m3',1],pm10:['PM10','ug/m3',1],temperature:['Temperature','C',1],\n"

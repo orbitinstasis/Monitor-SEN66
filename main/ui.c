@@ -7,6 +7,7 @@
 #include "lvgl.h"
 #include "fonts/fonts.h"
 #include "i18n.h"
+#include "version.h"   // plain #defines, no ESP-IDF
 
 #define SCR_W 466
 #define SCR_H 466
@@ -166,6 +167,25 @@ static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t co
     return l;
 }
 
+// fork.8: every unit label the units toggle hides, so the swipe-down panel
+// can flip them live. Climate's "C"/"%" and the summary gauge's unit (always
+// hidden) are not in it.
+#define MAX_UNITS 32
+static lv_obj_t *s_units[MAX_UNITS];
+static int s_n_units;
+
+static void unit_register(lv_obj_t *u)
+{
+    if (s_n_units < MAX_UNITS) s_units[s_n_units++] = u;
+    if (!s_cfg.show_units) lv_obj_add_flag(u, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void unit_unregister(lv_obj_t *u)
+{
+    for (int i = 0; i < s_n_units; i++)
+        if (s_units[i] == u) { s_units[i] = s_units[--s_n_units]; return; }
+}
+
 // Number with its unit beside it: the number in `font`, the unit smaller and
 // grey, bottoms aligned. A flex row sized to its content and centred at
 // (dx, dy), so the pair stays centred when the number changes width with no
@@ -191,7 +211,7 @@ static lv_obj_t *value_unit_create(lv_obj_t *parent, const lv_font_t *font,
     lv_label_set_text(u, unit);
     // Units toggle (web setting, fork.6). Hidden children take no space in a
     // flex row, so the number stays centred on its own.
-    if (!s_cfg.show_units) lv_obj_add_flag(u, LV_OBJ_FLAG_HIDDEN);
+    unit_register(u);
     // the 14 px line sits a hair low against the bigger font's descender
     lv_obj_set_style_pad_bottom(u, 1, 0);
     if (row_out) *row_out = row;
@@ -238,7 +258,7 @@ static void gauge_create(gauge_t *g, lv_obj_t *parent, int size, int thickness,
     lv_obj_align(g->value, LV_ALIGN_CENTER, 0, -10);
     g->unit = make_label(parent, font_small, 0x94a3b8);
     lv_obj_align_to(g->unit, g->value, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
-    if (!s_cfg.show_units) lv_obj_add_flag(g->unit, LV_OBJ_FLAG_HIDDEN); // fork.6
+    unit_register(g->unit); // fork.6 toggle, live since fork.8
     g->caption = make_label(parent, font_small, 0x64748b);
     lv_obj_align(g->caption, LV_ALIGN_CENTER, 0, -size / 2 + thickness + 22);
 }
@@ -347,6 +367,7 @@ static void build_summary(lv_obj_t *tile)
     // on the summary the centre holds text, not a number
     lv_obj_add_flag(s_g_summary.value, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_g_summary.unit, LV_OBJ_FLAG_HIDDEN);
+    unit_unregister(s_g_summary.unit); // fork.8: stays hidden whatever the toggle
     lv_obj_add_flag(s_g_summary.caption, LV_OBJ_FLAG_HIDDEN);
     // This ring does not measure: it is the traffic light and is painted full.
     // We give the indicator back the track's thickness, or when full the
@@ -665,6 +686,330 @@ static void on_activity(lv_event_t *e)
     ui_wake();
 }
 
+// ------------------------------------------------------- swipe-down panel
+// fork.8 (owner, 09/10-12-2026). Opened by dragging down from the top of a
+// page (press above PANEL_OPEN_Y, at least PANEL_DRAG_PX down, more down than
+// sideways), closed by swiping up on it or when the screen dims. Lives on
+// lv_layer_top() under the alarm banner (created later, so it draws above),
+// covering the clock and dots. Nothing here touches NVS: changes go out
+// through s_pcb and app_main persists them from its own task.
+#define PANEL_OPEN_Y   (SCR_H / 2 - 60)   // press must start above y = -60
+#define PANEL_DRAG_PX  40
+#define PANEL_ANIM_MS  180
+#define RESTART_ARM_MS 3000
+
+static lv_obj_t *s_panel, *s_pnl_main, *s_pnl_about;
+static lv_obj_t *s_pnl_slider, *s_pnl_units_lbl, *s_pnl_snooze_lbl;
+static lv_obj_t *s_pnl_status, *s_pnl_restart_lbl;
+static bool s_panel_open;
+static ui_panel_cb_t s_pcb;
+static ui_panel_info_t s_pinfo;
+static char s_pssid[33], s_pip[16], s_pmsg[48];
+static uint32_t s_restart_armed_ms;  // lv_tick when "tap again" was shown; 0 = not armed
+static lv_point_t s_pnl_press;
+
+static void panel_refresh(void);
+
+static void panel_y_cb(void *obj, int32_t v) { lv_obj_set_y(obj, v); }
+static void panel_hide_done(lv_anim_t *a) { lv_obj_add_flag(a->var, LV_OBJ_FLAG_HIDDEN); }
+
+static void panel_animate(bool open)
+{
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_panel);
+    lv_anim_set_exec_cb(&a, panel_y_cb);
+    lv_anim_set_duration(&a, PANEL_ANIM_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_values(&a, lv_obj_get_y(s_panel), open ? 0 : -SCR_H);
+    if (!open) lv_anim_set_completed_cb(&a, panel_hide_done);
+    lv_anim_start(&a);
+}
+
+static void panel_open(void)
+{
+    if (!s_panel || s_panel_open) return;
+    s_panel_open = true;
+    s_restart_armed_ms = 0;
+    lv_obj_remove_flag(s_pnl_main, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_pnl_about, LV_OBJ_FLAG_HIDDEN);
+    lv_slider_set_value(s_pnl_slider, s_cfg.brightness, LV_ANIM_OFF);
+    panel_refresh();
+    lv_obj_set_y(s_panel, -SCR_H);
+    lv_obj_remove_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
+    panel_animate(true);
+}
+
+static void panel_close(bool animate)
+{
+    if (!s_panel || !s_panel_open) return;
+    s_panel_open = false;
+    if (animate) {
+        panel_animate(false);
+    } else {
+        lv_anim_delete(s_panel, panel_y_cb);
+        lv_obj_add_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+bool ui_panel_is_open(void) { return s_panel_open; }
+
+static void on_pnl_about(lv_event_t *e);
+
+void ui_panel_set_open(int view)
+{
+    if (!view) { panel_close(false); return; }
+    panel_open();
+    lv_anim_delete(s_panel, panel_y_cb);
+    lv_obj_set_y(s_panel, 0);
+    if (view == 2) on_pnl_about(NULL);
+}
+
+// Swipe up anywhere on the panel's background closes it.
+static void on_panel_pressed(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *in = lv_indev_active();
+    if (in) lv_indev_get_point(in, &s_pnl_press);
+}
+
+static void on_panel_released(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    const int dx = p.x - s_pnl_press.x, dy = p.y - s_pnl_press.y;
+    if (dy <= -PANEL_DRAG_PX && -dy > (dx < 0 ? -dx : dx)) panel_close(true);
+}
+
+static void on_pnl_slider(lv_event_t *e)
+{
+    const lv_event_code_t code = lv_event_get_code(e);
+    int v = lv_slider_get_value(s_pnl_slider);
+    if (v < s_cfg.brightness_min) v = s_cfg.brightness_min;
+    if (v < 1) v = 1;
+    s_cfg.brightness = (uint8_t)v;
+    if (s_set_brightness && !s_dimmed) s_set_brightness(s_cfg.brightness); // live
+    if (code == LV_EVENT_RELEASED && s_pcb.brightness_changed)
+        s_pcb.brightness_changed(s_cfg.brightness);  // persist once, on release
+}
+
+static void units_apply(void)
+{
+    for (int i = 0; i < s_n_units; i++) {
+        if (s_cfg.show_units) lv_obj_remove_flag(s_units[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_units[i], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void on_pnl_units(lv_event_t *e)
+{
+    (void)e;
+    s_cfg.show_units = !s_cfg.show_units;
+    units_apply();
+    if (s_pcb.units_changed) s_pcb.units_changed(s_cfg.show_units);
+    panel_refresh();
+}
+
+static void on_pnl_snooze(lv_event_t *e)
+{
+    (void)e;
+    const bool snoozed = s_pinfo.snooze_left_s > 0;
+    if (s_pcb.snooze) s_pcb.snooze(snoozed ? 0 : 60);
+    // Shown at once; the next ui_set_panel_info() confirms the real value.
+    s_pinfo.snooze_left_s = snoozed ? 0 : 3600;
+    panel_refresh();
+}
+
+static void on_pnl_about(lv_event_t *e)
+{
+    (void)e;
+    lv_obj_add_flag(s_pnl_main, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_pnl_about, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void on_pnl_back(lv_event_t *e)
+{
+    (void)e;
+    lv_obj_add_flag(s_pnl_about, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_pnl_main, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void on_pnl_restart(lv_event_t *e)
+{
+    (void)e;
+    // Two taps within RESTART_ARM_MS: a stray touch must not reboot it.
+    if (s_restart_armed_ms && lv_tick_elaps(s_restart_armed_ms) < RESTART_ARM_MS) {
+        s_restart_armed_ms = 0;
+        if (s_pcb.restart) s_pcb.restart();
+        return;
+    }
+    s_restart_armed_ms = lv_tick_get() | 1;
+    panel_refresh();
+}
+
+static lv_obj_t *pnl_button(lv_obj_t *parent, int w, int h, int dx, int dy,
+                            lv_event_cb_t cb, lv_obj_t **lbl_out)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_size(b, w, h);
+    lv_obj_align(b, LV_ALIGN_CENTER, dx, dy);
+    lv_obj_set_style_bg_color(b, col(0x1e293b), 0);
+    lv_obj_set_style_bg_color(b, col(0x334155), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(b, h / 2, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_set_style_border_width(b, 0, 0);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l = make_label(b, &ui_font_16, 0xe2e8f0);
+    lv_obj_center(l);
+    if (lbl_out) *lbl_out = l;
+    return b;
+}
+
+static void panel_build(void)
+{
+    s_panel = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_panel);
+    lv_obj_set_size(s_panel, SCR_W, SCR_H);
+    lv_obj_set_style_bg_color(s_panel, col(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_panel, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(s_panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_panel, on_panel_pressed, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_panel, on_panel_released, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
+
+    // Both views are full-size and not clickable, so presses on their empty
+    // parts reach s_panel (swipe up to close works anywhere).
+    s_pnl_main = plain(s_panel);
+    lv_obj_set_size(s_pnl_main, SCR_W, SCR_H);
+    s_pnl_about = plain(s_panel);
+    lv_obj_set_size(s_pnl_about, SCR_W, SCR_H);
+    lv_obj_add_flag(s_pnl_about, LV_OBJ_FLAG_HIDDEN);
+
+    // Brightness. The chord of the 466 px circle at y = -150 is ~356 px.
+    lv_obj_t *l = make_label(s_pnl_main, &ui_font_14, 0x94a3b8);
+    label_text(l, T(STR_P_BRIGHTNESS));
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, -180);
+    s_pnl_slider = lv_slider_create(s_pnl_main);
+    lv_obj_set_size(s_pnl_slider, 260, 12);
+    lv_obj_align(s_pnl_slider, LV_ALIGN_CENTER, 0, -148);
+    lv_slider_set_range(s_pnl_slider, 1, 255);
+    lv_obj_set_style_bg_color(s_pnl_slider, col(0x1e293b), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_pnl_slider, col(0xe2e8f0), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(s_pnl_slider, col(0xffffff), LV_PART_KNOB);
+    lv_obj_set_style_pad_all(s_pnl_slider, 6, LV_PART_KNOB);
+    // A wider touch target than the 12 px bar.
+    lv_obj_set_ext_click_area(s_pnl_slider, 18);
+    lv_obj_add_event_cb(s_pnl_slider, on_pnl_slider, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_pnl_slider, on_pnl_slider, LV_EVENT_RELEASED, NULL);
+
+    pnl_button(s_pnl_main, 148, 50, -78, -95, on_pnl_units, &s_pnl_units_lbl);
+    pnl_button(s_pnl_main, 148, 50, 78, -95, on_pnl_snooze, &s_pnl_snooze_lbl);
+
+    s_pnl_status = make_label(s_pnl_main, &ui_font_16, 0xcbd5e1);
+    lv_obj_set_width(s_pnl_status, 340);
+    lv_label_set_long_mode(s_pnl_status, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_align(s_pnl_status, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(s_pnl_status, 4, 0);
+    lv_obj_align(s_pnl_status, LV_ALIGN_CENTER, 0, 15);
+
+    lv_obj_t *lb;
+    pnl_button(s_pnl_main, 130, 46, -72, 118, on_pnl_about, &lb);
+    label_text(lb, T(STR_P_ABOUT));
+    pnl_button(s_pnl_main, 130, 46, 72, 118, on_pnl_restart, &s_pnl_restart_lbl);
+
+    l = make_label(s_pnl_main, &ui_font_14, 0x64748b);
+    label_text(l, "v" APP_VERSION);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, 166);
+    l = make_label(s_pnl_main, &ui_font_14, 0x475569);
+    label_text(l, T(STR_P_CLOSE_HINT));
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, 188);
+
+    // About: project, where it lives, who it builds on, licence, year.
+    l = make_label(s_pnl_about, &ui_font_22, 0xffffff);
+    label_text(l, APP_NAME);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, -150);
+    static char about[320];
+    snprintf(about, sizeof(about),
+             "Air quality monitor for 3D printer\nfume extraction (AirRing)\n\n"
+             "github.com/orbitinstasis/\nMonitor-SEN66\n\n%s\n\n%s: PolyForm\nNoncommercial 1.0.0\n\n"
+             "2026   v%s",
+             T(STR_P_BASED_ON), T(STR_P_LICENCE), APP_VERSION);
+    l = make_label(s_pnl_about, &ui_font_14, 0xcbd5e1);
+    lv_obj_set_width(l, 330);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    label_text(l, about);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
+    pnl_button(s_pnl_about, 130, 46, 0, 160, on_pnl_back, &lb);
+    label_text(lb, T(STR_P_BACK));
+}
+
+static void panel_refresh(void)
+{
+    if (!s_panel || !s_panel_open) return;
+    char buf[64];
+
+    label_text(s_pnl_units_lbl, T(s_cfg.show_units ? STR_P_UNITS_ON : STR_P_UNITS_OFF));
+    if (s_pinfo.snooze_left_s) {
+        snprintf(buf, sizeof(buf), T(STR_P_SNOOZED), (unsigned)((s_pinfo.snooze_left_s + 59) / 60));
+        label_text(s_pnl_snooze_lbl, buf);
+    } else {
+        label_text(s_pnl_snooze_lbl, T(STR_P_SNOOZE));
+    }
+
+    if (s_restart_armed_ms && lv_tick_elaps(s_restart_armed_ms) >= RESTART_ARM_MS)
+        s_restart_armed_ms = 0;
+    label_text(s_pnl_restart_lbl, T(s_restart_armed_ms ? STR_P_RESTART_SURE : STR_P_RESTART));
+    lv_obj_set_style_text_color(s_pnl_restart_lbl,
+                                col(s_restart_armed_ms ? 0xef4444 : 0xe2e8f0), 0);
+
+    char wifi[64], bat[48], st[300];
+    if (s_pinfo.wifi) {
+        if (s_pinfo.rssi) snprintf(wifi, sizeof(wifi), "%s  %d dBm", s_pssid, s_pinfo.rssi);
+        else snprintf(wifi, sizeof(wifi), "%s", s_pssid);
+    } else {
+        snprintf(wifi, sizeof(wifi), "%s", T(STR_P_NOT_CONNECTED));
+    }
+    if (s_pinfo.bat_pct < 0) snprintf(bat, sizeof(bat), "%s", T(STR_P_NO_BATTERY));
+    else if (s_pinfo.charging) snprintf(bat, sizeof(bat), "%d%%  %s", s_pinfo.bat_pct, T(STR_P_CHARGING));
+    else if (s_pinfo.usb) snprintf(bat, sizeof(bat), "%d%%  %s", s_pinfo.bat_pct, T(STR_P_PLUGGED));
+    else snprintf(bat, sizeof(bat), "%d%%", s_pinfo.bat_pct);
+
+    snprintf(st, sizeof(st),
+             "%s: %s\nIP: %s\nMQTT: %s\n%s: %s\n%s: %s",
+             T(STR_P_WIFI), wifi,
+             s_pip[0] ? s_pip : "-",
+             !s_pinfo.mqtt_configured ? T(STR_P_NOT_SET)
+                 : (s_pinfo.mqtt ? T(STR_P_CONNECTED) : T(STR_P_NOT_CONNECTED)),
+             T(STR_P_SENSOR), s_pmsg[0] ? s_pmsg : T(STR_P_OK),
+             T(STR_P_BATTERY), bat);
+    label_text(s_pnl_status, st);
+}
+
+void ui_set_panel_callbacks(const ui_panel_cb_t *cb)
+{
+    if (cb) s_pcb = *cb;
+    else memset(&s_pcb, 0, sizeof(s_pcb));
+}
+
+void ui_set_panel_info(const ui_panel_info_t *info)
+{
+    if (!info) return;
+    s_pinfo = *info;
+    // Own copies: the caller's strings need not outlive the call.
+    snprintf(s_pssid, sizeof(s_pssid), "%s", info->ssid ? info->ssid : "");
+    snprintf(s_pip, sizeof(s_pip), "%s", info->ip ? info->ip : "");
+    snprintf(s_pmsg, sizeof(s_pmsg), "%s", info->sensor_msg ? info->sensor_msg : "");
+    s_pinfo.ssid = s_pssid;
+    s_pinfo.ip = s_pip;
+    s_pinfo.sensor_msg = s_pmsg;
+    panel_refresh();
+}
+
 // ------------------------------------------------------------ swipes, taps
 // fork.7 (owner, 10-12-2026): page changes felt slow (~0.6 s) and short or
 // quick swipes often snapped back to the same page.
@@ -688,14 +1033,23 @@ static void on_activity(lv_event_t *e)
 // Swipes that start more vertical than horizontal never become an LVGL
 // scroll at all (it locks the direction after 10 px), so nothing moved: those
 // arrive as CLICKED and are handled there when clearly sideways.
+// fork.8 (owner, after the fork.7.1 test): 120 ms felt too fast on edge
+// taps, so taps go back to 180 ms and swipes keep 120. A swipe released early
+// sometimes snapped back: at this frame rate the last touch points before the
+// lift are often missed, so the measured distance is short. The threshold
+// drops 35 -> 25 px, and a swipe also counts once the page itself has moved
+// SWIPE_MIN_SHIFT px (LVGL only starts moving it after 10 px of finger).
 #define SWIPE_ANIM_MS 120
-#define SWIPE_MIN_PX  35
+#define TAP_ANIM_MS   180
+#define SWIPE_MIN_PX  25
+#define SWIPE_MIN_SHIFT 15
 #define EDGE_TAP_W    70
 #define TAP_MAX_MOVE  20   // more than this is not a tap
 #ifndef UI_SWIPE_LOG
 #define UI_SWIPE_LOG  1
 #endif
 
+static bool s_tap_anim;        // the next page animation comes from a tap
 static uint32_t s_t_release;   // lv_tick at finger release (0 = none)
 static uint32_t s_t_anim;      // lv_tick when the page animation started
 
@@ -714,13 +1068,19 @@ static void on_tile_pressed(lv_event_t *e)
 static void on_tile_clicked(lv_event_t *e)
 {
     (void)e;
-    if (s_press_ignored || s_cols < 2) return;
+    if (s_press_ignored) return;
     lv_indev_t *in = lv_indev_active();
     if (!in) return;
     lv_point_t p;
     lv_indev_get_point(in, &p);
     const int dx = p.x - s_press_pt.x, dy = p.y - s_press_pt.y;
     const int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    // fork.8: drag down from the top part of the page opens the panel.
+    if (dy >= PANEL_DRAG_PX && ady > adx && s_press_pt.y < PANEL_OPEN_Y) {
+        panel_open();
+        return;
+    }
+    if (s_cols < 2) return;
     int col;
     if (adx >= SWIPE_MIN_PX && adx > ady) {
         // A sideways swipe LVGL did not take as a scroll: no wrap, like swipes.
@@ -734,7 +1094,9 @@ static void on_tile_clicked(lv_event_t *e)
         return; // vertical drag: reserved for the swipe-down panel
     }
     s_t_release = lv_tick_get();
+    s_tap_anim = adx <= TAP_MAX_MOVE; // a real tap, not the sideways fallback
     lv_tileview_set_tile_by_index(s_tv, (uint32_t)col, 0, LV_ANIM_ON);
+    s_tap_anim = false;
 }
 
 static void on_throw_begin(lv_event_t *e)
@@ -764,21 +1126,27 @@ static void on_scroll_begin(lv_event_t *e)
 {
     lv_anim_t *a = lv_event_get_param(e);
     if (!a) return; // a finger drag, not an animation
-    lv_anim_set_duration(a, SWIPE_ANIM_MS);
+    lv_anim_set_duration(a, s_tap_anim ? TAP_ANIM_MS : SWIPE_ANIM_MS);
     s_t_anim = lv_tick_get();
+    if (s_tap_anim) return;
 
     lv_indev_t *in = lv_indev_active();
     if (!in || lv_indev_get_state(in) != LV_INDEV_STATE_RELEASED) return;
     lv_point_t p;
     lv_indev_get_point(in, &p);
     const int dx = p.x - s_press_pt.x;
-    if (dx > -SWIPE_MIN_PX && dx < SWIPE_MIN_PX) return;
-
     const int w = SCR_W;
+    // How far the page has already moved: + towards the next page.
+    const int shift = lv_obj_get_scroll_x(s_tv) - s_cur_col * w;
+    int dir = 0;
+    if (dx <= -SWIPE_MIN_PX || shift >= SWIPE_MIN_SHIFT) dir = 1;
+    else if (dx >= SWIPE_MIN_PX || shift <= -SWIPE_MIN_SHIFT) dir = -1;
+    if (!dir) return;
+
     // The animation scrolls to x = -end_value (see lv_obj_scroll_by).
     const int target = (-a->end_value + w / 2) / w;
     if (target != s_cur_col) return; // LVGL already goes to another page
-    const int next = s_cur_col + (dx < 0 ? 1 : -1);
+    const int next = s_cur_col + dir;
     if (next < 0 || next >= s_cols) return;
     a->end_value = -(next * w);
 }
@@ -842,6 +1210,7 @@ void ui_init(air_history_t *hist, const ui_config_t *cfg,
 
     build_idle(scr);
     build_chrome(scr);
+    panel_build(); // fork.8, on the top layer above the chrome
     layout_dots();
     update_dots();
     if (s_set_brightness) s_set_brightness(s_cfg.brightness);
@@ -1157,6 +1526,7 @@ void ui_tick_1s(void)
         ui_wake(); // there was a touch: turn on and go back to the previous page
     } else if (timeout && !s_dimmed && s_idle_s >= timeout) {
         s_dimmed = true;
+        panel_close(false); // fork.8: the panel never stays open on its own
         if (s_set_brightness) s_set_brightness(dim_to);
         // On battery the screen turns off completely, so there is no point
         // drawing the summary; plugged in it dims and shows it.

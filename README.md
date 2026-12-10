@@ -803,6 +803,49 @@ at version **1.7.3** (`main/version.h`), taken as a source snapshot (ZIP, no
 git history) in December 2026. To see exactly what this fork changed, diff
 against upstream 1.7.3.
 
+### [1.7.3-fork.8] - 2026-12-10
+
+The swipe-down panel, an About screen and web footer, and two follow-ups
+from the fork.7.1 device test. Checked on the PC (host tests, headless
+renders of the panel and About view, scripted touch test now 22 cases,
+browser render of the footer); not yet flashed.
+
+#### Added
+- **Swipe-down panel.** Drag down from the top part of any page (the press
+  must start above the centre line minus 60 px, travel at least 40 px, and be
+  more down than sideways). Swipe up on it to close; it also closes when the
+  screen dims. It holds:
+  - a **brightness** slider (live, floored at Minimum brightness);
+  - **Units: on/off** (applied live, no restart);
+  - **Snooze 1 h** for alarms, showing the minutes left; tap again to cancel;
+  - status: WiFi network and signal, IP, MQTT, sensor, battery;
+  - **About** and **Restart** (restart needs a second tap within 3 s);
+  - the firmware version.
+  Brightness and units changes are saved to memory 5 s after the last change
+  by the sensor task, never from the screen code (an NVS write freezes both
+  cores for about a second), and before a panel restart. Not in this batch:
+  large text (fork.9, its toggle comes with it) and the fan plug state (comes
+  with the printer automation, which will track it). Files: `main/ui.c`,
+  `main/ui.h` (`ui_panel_cb_t`, `ui_panel_info_t`, `ui_set_panel_*`),
+  `main/app_main.c`, `main/i18n.c/.h` (panel strings in ES/EN/DE).
+- **About** on the panel and as a **footer on the web page**: project name and
+  version, github.com/orbitinstasis/Monitor-SEN66, credit to socquique's
+  Monitor-SEN66, licence (PolyForm Noncommercial 1.0.0), 2026. Files:
+  `main/ui.c`, `main/webcfg.c`.
+- Simulator: `PANEL=1` or `PANEL=about` opens the panel for captures. File:
+  `sim/main.c`.
+
+#### Changed
+- **Edge taps animate in 180 ms again** (120 felt too fast on taps); swipes
+  keep 120 ms. File: `main/ui.c` (`TAP_ANIM_MS`).
+- **Early-released swipes:** threshold 35 -> 25 px, and a swipe also counts
+  once the page itself has moved 15 px. At this frame rate the last touch
+  points before the finger lifts are often missed, so the measured distance
+  came out short. File: `main/ui.c` (`SWIPE_MIN_PX`, `SWIPE_MIN_SHIFT`).
+- The units toggle no longer needs a restart: unit labels are kept in a list
+  and shown or hidden in place. File: `main/ui.c` (`unit_register`).
+- `APP_VERSION` is `1.7.3-fork.8`.
+
 ### [1.7.3-fork.7.1] - 2026-12-10
 
 Fixes from the fork.7 device test. Checked on the PC (host tests, headless

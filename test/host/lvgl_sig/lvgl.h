@@ -11,7 +11,7 @@ typedef enum { LV_CHART_AXIS_PRIMARY_Y=0, LV_CHART_AXIS_SECONDARY_Y=1 } lv_chart
 typedef enum { LV_CHART_TYPE_LINE=1 } lv_chart_type_t; typedef enum { LV_CHART_UPDATE_MODE_SHIFT=0 } lv_chart_update_mode_t;
 typedef enum { LV_ALIGN_CENTER=9, LV_ALIGN_BOTTOM_MID=5, LV_ALIGN_OUT_BOTTOM_MID=15 } lv_align_t;
 typedef enum { LV_ANIM_OFF=0, LV_ANIM_ON=1 } lv_anim_enable_t; typedef enum { LV_DIR_HOR=3 } lv_dir_t;
-typedef enum { LV_EVENT_PRESSED=1, LV_EVENT_CLICKED=7, LV_EVENT_SCROLL_BEGIN=10, LV_EVENT_SCROLL_END=11, LV_EVENT_SCROLL_THROW_BEGIN=12, LV_EVENT_VALUE_CHANGED=35 } lv_event_code_t;
+typedef enum { LV_EVENT_PRESSED=1, LV_EVENT_CLICKED=7, LV_EVENT_RELEASED=8, LV_EVENT_SCROLL_BEGIN=10, LV_EVENT_SCROLL_END=11, LV_EVENT_SCROLL_THROW_BEGIN=12, LV_EVENT_VALUE_CHANGED=35 } lv_event_code_t;
 typedef enum { LV_OBJ_FLAG_HIDDEN=1, LV_OBJ_FLAG_CLICKABLE=2, LV_OBJ_FLAG_SCROLLABLE=16 } lv_obj_flag_t;
 typedef enum { LV_SCROLLBAR_MODE_OFF=0 } lv_scrollbar_mode_t; typedef enum { LV_TEXT_ALIGN_CENTER=2 } lv_text_align_t;
 #define LV_PART_MAIN 0x000000u
@@ -70,3 +70,18 @@ void *lv_event_get_param(lv_event_t*);
 lv_obj_t *lv_screen_active(void); lv_obj_t *lv_tileview_add_tile(lv_obj_t*,uint8_t,uint8_t,lv_dir_t); lv_obj_t *lv_tileview_create(lv_obj_t*);
 lv_obj_t *lv_tileview_get_tile_active(lv_obj_t*); void lv_tileview_set_tile_by_index(lv_obj_t*,uint32_t,uint32_t,lv_anim_enable_t);
 uint32_t lv_tick_get(void);
+/* fork.8: swipe-down panel */
+enum { LV_STATE_PRESSED = 0x0020 };
+typedef enum { LV_LABEL_LONG_MODE_WRAP, LV_LABEL_LONG_MODE_DOTS } lv_label_long_mode_t;
+typedef void (*lv_anim_exec_xcb_t)(void*,int32_t); typedef int32_t (*lv_anim_path_cb_t)(const lv_anim_t*);
+typedef void (*lv_anim_completed_cb_t)(lv_anim_t*);
+void lv_anim_init(lv_anim_t*); void lv_anim_set_var(lv_anim_t*,void*); void lv_anim_set_exec_cb(lv_anim_t*,lv_anim_exec_xcb_t);
+void lv_anim_set_values(lv_anim_t*,int32_t,int32_t); void lv_anim_set_path_cb(lv_anim_t*,lv_anim_path_cb_t);
+void lv_anim_set_completed_cb(lv_anim_t*,lv_anim_completed_cb_t); lv_anim_t *lv_anim_start(const lv_anim_t*);
+bool lv_anim_delete(void*,lv_anim_exec_xcb_t); int32_t lv_anim_path_ease_out(const lv_anim_t*);
+lv_obj_t *lv_button_create(lv_obj_t*); lv_obj_t *lv_slider_create(lv_obj_t*);
+void lv_slider_set_range(lv_obj_t*,int32_t,int32_t); void lv_slider_set_value(lv_obj_t*,int32_t,lv_anim_enable_t); int32_t lv_slider_get_value(const lv_obj_t*);
+lv_event_code_t lv_event_get_code(lv_event_t*); void lv_label_set_long_mode(lv_obj_t*,lv_label_long_mode_t);
+int32_t lv_obj_get_scroll_x(const lv_obj_t*); int32_t lv_obj_get_y(const lv_obj_t*); void lv_obj_set_y(lv_obj_t*,int32_t);
+void lv_obj_set_width(lv_obj_t*,int32_t); void lv_obj_set_ext_click_area(lv_obj_t*,int32_t); uint32_t lv_tick_elaps(uint32_t);
+void lv_obj_set_style_shadow_width(lv_obj_t*,int32_t,lv_style_selector_t); void lv_obj_set_style_text_line_space(lv_obj_t*,int32_t,lv_style_selector_t);

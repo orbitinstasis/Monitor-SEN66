@@ -7,6 +7,7 @@
 //   ./sen66_sim --scenario bad         bad air instead of normal
 //   ./sen66_sim --offset 700           moves the virtual clock forward (cycle phase)
 //   ./sen66_sim --shots dir 5          dumps 5 BMP captures into dir and exits
+//   PANEL=1 (or PANEL=about) ./sen66_sim ...      opens the swipe-down panel (fork.8)
 //   BANNER="CO2 high: 1250 ppm" ./sen66_sim ...   shows the alarm banner (fork.6);
 //                                      with --shots it also saves top_N.bmp, the
 //                                      top layer (banner) with alpha, to overlay
@@ -112,7 +113,7 @@ static void take_shot(const char *dir, int idx)
     lv_draw_buf_destroy(snap);
     // lv_snapshot of the screen does not include the top layer, where the
     // alarm banner lives: save it separately (ARGB) when the banner is on.
-    if (getenv("BANNER")) {
+    if (getenv("BANNER") || getenv("PANEL")) {
         lv_draw_buf_t *top = lv_snapshot_take(lv_layer_top(), LV_COLOR_FORMAT_ARGB8888);
         if (top) {
             snprintf(path, sizeof(path), "%s/top_%d.bmp", dir, idx);
@@ -185,6 +186,17 @@ int main(int argc, char **argv)
     ui_init(&s_hist, &cfg, NULL);
     if (page >= 0) ui_goto_page(page);
     if (getenv("BANNER")) ui_set_alarm(true, getenv("BANNER"));
+    // fork.8: PANEL=1 opens the swipe-down panel, PANEL=about its About view;
+    // with --shots the panel is in top_N.bmp (it lives on the top layer).
+    if (getenv("PANEL")) {
+        const ui_panel_info_t pi = {
+            .wifi = true, .ssid = "FRITZ!Box 7530", .ip = "192.168.178.40", .rssi = -61,
+            .mqtt_configured = true, .mqtt = true, .sensor_msg = "",
+            .bat_pct = 82, .charging = true, .usb = true, .snooze_left_s = 0,
+        };
+        ui_set_panel_info(&pi);
+        ui_panel_set_open(strcmp(getenv("PANEL"), "about") == 0 ? 2 : 1);
+    }
 
     // In capture mode the page changes every 3 s: we shoot 1.5 s after each
     // change, with the tileview animation already finished.
