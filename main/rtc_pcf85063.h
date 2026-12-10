@@ -1,8 +1,9 @@
-// Mini-driver del RTC PCF85063 (I2C 0x51). Solo firmware.
+// Mini-driver for the PCF85063 RTC (I2C 0x51). Firmware only.
 //
-// Convención: el RTC guarda HORA LOCAL (no UTC). Más simple para un gadget
-// sin red; el cambio de horario verano/invierno requiere re-poner en hora
-// (o llegará solo cuando integremos WiFi/NTP).
+// Original convention: the RTC stores LOCAL TIME (not UTC). Simpler for a
+// gadget without a network; the summer/winter time change requires setting the
+// time again (or it will come on its own once WiFi/NTP is integrated). Note:
+// app_main now stores UTC in the RTC (see clock_to_rtc).
 #pragma once
 
 #include <time.h>
@@ -11,9 +12,9 @@
 
 esp_err_t rtc_pcf85063_init(i2c_master_bus_handle_t bus);
 
-// Lee la hora. Devuelve ESP_ERR_INVALID_STATE si el RTC perdió la hora
-// (bit OS: oscilador parado en algún momento, p.ej. sin batería).
+// Reads the time. Returns ESP_ERR_INVALID_STATE if the RTC lost the time (OS
+// bit: oscillator stopped at some point, e.g. no battery).
 esp_err_t rtc_pcf85063_get(struct tm *out);
 
-// Escribe la hora (y limpia el bit OS).
+// Writes the time (and clears the OS bit).
 esp_err_t rtc_pcf85063_set(const struct tm *t);

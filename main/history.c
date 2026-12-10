@@ -5,8 +5,8 @@
 
 #define HIST_EMPTY INT16_MIN
 
-// Factor de escala por metrica al guardar en int16. El CO2 va sin escalar
-// porque x10 se saldria del rango (el SEN66 llega a 40000 ppm).
+// Scale factor per metric when storing as int16. CO2 is not scaled because x10
+// would overflow the range (the SEN66 goes up to 40000 ppm).
 static int16_t hist_scale(air_metric_t m)
 {
     return (m == AIR_CO2) ? 1 : 10;
@@ -37,7 +37,8 @@ void air_history_init(air_history_t *h, uint32_t slot_seconds)
     h->cur_slot = -1;
 }
 
-// Vuelca la media acumulada en la ranura en curso y limpia el acumulador.
+// Writes the accumulated average into the current slot and clears the
+// accumulator.
 static void commit(air_history_t *h)
 {
     for (int m = 0; m < AIR_METRIC_COUNT; m++) {
@@ -57,16 +58,16 @@ void air_history_push(air_history_t *h, const air_sample_t *s, time_t now)
         h->cur_slot = slot;
         h->head = 0;
     } else if (slot < h->cur_slot) {
-        // El reloj ha ido hacia atras (sincronizacion NTP tras arrancar con
-        // el RTC desfasado). Reiniciar es mas honesto que mezclar epocas.
+        // The clock went backwards (NTP sync after booting with the RTC off).
+        // Resetting is more honest than mixing time bases.
         air_history_init(h, h->slot_seconds);
         h->cur_slot = slot;
         h->head = 0;
     } else if (slot > h->cur_slot) {
         int64_t gap = slot - h->cur_slot;
-        if (gap > AIR_HIST_SLOTS) gap = AIR_HIST_SLOTS; // hueco mayor que el anillo
+        if (gap > AIR_HIST_SLOTS) gap = AIR_HIST_SLOTS; // gap larger than the ring
         for (int64_t i = 0; i < gap; i++) {
-            commit(h); // la primera cierra la ranura real, el resto quedan vacias
+            commit(h); // the first closes the real slot, the rest stay empty
             h->head = (uint16_t)((h->head + 1) % AIR_HIST_SLOTS);
         }
         h->cur_slot = slot;
@@ -79,9 +80,9 @@ void air_history_push(air_history_t *h, const air_sample_t *s, time_t now)
     }
 }
 
-// Valor consolidado de la ranura absoluta `slot`, o NAN si cae fuera del
-// anillo o no tiene dato. La ranura en curso se devuelve con la media
-// parcial acumulada, para que la grafica no acabe siempre en un hueco.
+// Consolidated value of absolute slot `slot`, or NAN if it falls outside the
+// ring or has no data. The current slot returns the partial accumulated
+// average, so the chart does not always end in a gap.
 static float slot_value(const air_history_t *h, air_metric_t m, int64_t slot)
 {
     if (h->cur_slot < 0) return NAN;
@@ -103,7 +104,7 @@ int air_history_series(const air_history_t *h, air_metric_t m,
     if (span_slots < out_len) span_slots = out_len;
     if (span_slots > AIR_HIST_SLOTS) span_slots = AIR_HIST_SLOTS;
 
-    // Cada punto de salida promedia las ranuras que le tocan.
+    // Each output point averages the slots that belong to it.
     int found = 0;
     for (int i = 0; i < out_len; i++) {
         const int lo = (int)((int64_t)span_slots * i / out_len);
@@ -111,7 +112,7 @@ int air_history_series(const air_history_t *h, air_metric_t m,
         float sum = 0;
         int n = 0;
         for (int k = lo; k < hi; k++) {
-            // i = 0 es el extremo mas antiguo de la ventana
+            // i = 0 is the oldest end of the window
             const int64_t slot = h->cur_slot - (span_slots - 1 - k);
             float v = slot_value(h, m, slot);
             if (!isnan(v)) { sum += v; n++; }

@@ -1,0 +1,5 @@
+# Scripts must keep LF line endings even when cloned on Windows (Git for
+# Windows converts to CRLF by default), or bash/python in WSL fail with
+# "$'\r': command not found". Added in fork.5.
+*.sh text eol=lf
+*.py text eol=lf

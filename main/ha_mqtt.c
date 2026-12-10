@@ -1,4 +1,5 @@
 #include "ha_mqtt.h"
+#include "fork_features.h"
 #include "net.h"
 #include "pmu_axp2101.h"
 #include "settings.h"
@@ -19,8 +20,8 @@ static bool s_available = true;
 static char s_state_topic[64];
 static char s_avty_topic[64];
 
-// Clase de dispositivo de HA por metrica. Vacio = sin clase (HA no tiene
-// clase para PM4 ni para los indices VOC/NOx de Sensirion).
+// HA device class per metric. Empty = no class (HA has no class for PM4 or for
+// Sensirion's VOC/NOx indices).
 static const char *device_class(air_metric_t m)
 {
     switch (m) {
@@ -45,8 +46,8 @@ static const char *icon(air_metric_t m)
     }
 }
 
-// Bloque "device" comun a todas las entidades: es lo que hace que HA las
-// agrupe en un solo aparato en vez de en nueve sueltas.
+// "device" block common to all entities: this is what makes HA group them as
+// one device instead of nine loose ones.
 static int append_device(char *buf, size_t len)
 {
     const settings_t *cfg = settings_get();
@@ -88,10 +89,11 @@ static void publish_discovery_one(air_metric_t m)
     n += append_device(payload + n, sizeof(payload) - n);
     n += snprintf(payload + n, sizeof(payload) - n, "}");
 
-    esp_mqtt_client_publish(s_client, topic, payload, n, 0, 1 /* retenido */);
+    esp_mqtt_client_publish(s_client, topic, payload, n, 0, 1 /* retained */);
 }
 
-// Entidades extra que no salen del sensor: el semaforo global y la cobertura.
+// Extra entities that do not come from the sensor: the overall traffic light
+// and the signal strength.
 static void publish_discovery_extras(void)
 {
     const settings_t *cfg = settings_get();
@@ -101,7 +103,7 @@ static void publish_discovery_extras(void)
     snprintf(topic, sizeof(topic), "%s/sensor/%s/level/config",
              cfg->mqtt_prefix, net_device_id());
     n = snprintf(payload, sizeof(payload),
-        "{\"name\":\"Calidad del aire\",\"uniq_id\":\"%s_level\","
+        "{\"name\":\"Air quality\",\"uniq_id\":\"%s_level\","
         "\"stat_t\":\"%s\",\"avty_t\":\"%s\",\"val_tpl\":\"{{ value_json.level }}\","
         "\"ic\":\"mdi:weather-windy\",",
         net_device_id(), s_state_topic, s_avty_topic);
@@ -122,9 +124,9 @@ static void publish_discovery_extras(void)
     esp_mqtt_client_publish(s_client, topic, payload, n, 0, 1);
 }
 
-// Bateria. Solo si hay celda conectada: sin ella estas entidades saldrian en
-// Home Assistant para no decir nada nunca, y un aparato enchufado a la red no
-// tiene por que enseñar un porcentaje fantasma.
+// Battery. Only if a cell is connected: without one these entities would
+// appear in Home Assistant and never say anything, and a mains-powered device
+// has no reason to show a phantom percentage.
 static void publish_discovery_battery(void)
 {
     pmu_status_t b;
@@ -134,18 +136,19 @@ static void publish_discovery_battery(void)
     char topic[160], payload[640];
     int n;
 
-    // Todo va como diagnostico: es informacion del aparato, no del aire.
+    // All of it as diagnostic: it is information about the device, not the
+    // air.
     struct { const char *comp, *key, *name, *extra, *tpl; } ent[] = {
-        {"sensor", "battery", "Bateria",
+        {"sensor", "battery", "Battery",
          "\"dev_cla\":\"battery\",\"unit_of_meas\":\"%\",\"stat_cla\":\"measurement\",",
          "{{ value_json.bat }}"},
-        {"sensor", "bat_mv", "Tension de bateria",
+        {"sensor", "bat_mv", "Battery voltage",
          "\"dev_cla\":\"voltage\",\"unit_of_meas\":\"mV\",\"stat_cla\":\"measurement\",",
          "{{ value_json.bat_mv }}"},
-        {"binary_sensor", "charging", "Cargando",
+        {"binary_sensor", "charging", "Charging",
          "\"dev_cla\":\"battery_charging\",\"pl_on\":\"ON\",\"pl_off\":\"OFF\",",
          "{{ 'ON' if value_json.charging else 'OFF' }}"},
-        {"binary_sensor", "usb", "Alimentacion USB",
+        {"binary_sensor", "usb", "USB power",
          "\"dev_cla\":\"plug\",\"pl_on\":\"ON\",\"pl_off\":\"OFF\",",
          "{{ 'ON' if value_json.usb else 'OFF' }}"},
     };
@@ -163,22 +166,25 @@ static void publish_discovery_battery(void)
         n += snprintf(payload + n, sizeof(payload) - n, "}");
         esp_mqtt_client_publish(s_client, topic, payload, n, 0, 1);
     }
-    ESP_LOGI(TAG, "bateria detectada: publicadas sus 4 entidades");
+    ESP_LOGI(TAG, "battery detected: its 4 entities published");
 }
 
 static void publish_discovery(void)
 {
-    // Prefijo vacio = no queremos autodescubrimiento (p.ej. se usa Homebridge
-    // en vez de Home Assistant). Sin esto los mensajes salian igual, con el
-    // tema empezando por '/', que es basura retenida en el broker.
+    // Empty prefix = we do not want auto-discovery (e.g. Homebridge is used
+    // instead of Home Assistant). Without this the messages went out anyway,
+    // with the topic starting with '/', which is junk retained on the broker.
     if (settings_get()->mqtt_prefix[0] == '\0') {
-        ESP_LOGI(TAG, "sin prefijo de descubrimiento, no publico configuracion");
+        ESP_LOGI(TAG, "no discovery prefix, not publishing config");
         return;
     }
-    for (int m = 0; m < AIR_METRIC_COUNT; m++) publish_discovery_one((air_metric_t)m);
+    for (int m = 0; m < AIR_METRIC_COUNT; m++) {
+        if (m == AIR_NOISE && !FEATURE_MICROPHONE) continue; // no sound meter
+        publish_discovery_one((air_metric_t)m);
+    }
     publish_discovery_extras();
     publish_discovery_battery();
-    ESP_LOGI(TAG, "descubrimiento publicado (%d entidades del aire)", AIR_METRIC_COUNT + 2);
+    ESP_LOGI(TAG, "discovery published (%d air entities)", AIR_METRIC_COUNT + 2);
 }
 
 static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -188,20 +194,20 @@ static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     switch ((esp_mqtt_event_id_t)id) {
     case MQTT_EVENT_CONNECTED:
         s_connected = true;
-        ESP_LOGI(TAG, "conectado al broker");
-        // Reafirmamos lo que sabemos del sensor, que puede estar caido justo
-        // cuando el broker vuelve.
+        ESP_LOGI(TAG, "connected to the broker");
+        // We restate what we know about the sensor, which may be down just as
+        // the broker comes back.
         esp_mqtt_client_publish(s_client, s_avty_topic,
                                 s_available ? "online" : "offline", 0, 1, 1);
         publish_discovery();
         break;
     case MQTT_EVENT_DISCONNECTED:
         s_connected = false;
-        ESP_LOGW(TAG, "desconectado del broker");
+        ESP_LOGW(TAG, "disconnected from the broker");
         break;
     case MQTT_EVENT_ERROR:
         if (e && e->error_handle) {
-            ESP_LOGW(TAG, "error mqtt (tipo %d)", e->error_handle->error_type);
+            ESP_LOGW(TAG, "mqtt error (type %d)", e->error_handle->error_type);
         }
         break;
     default:
@@ -213,7 +219,7 @@ void ha_mqtt_start(void)
 {
     const settings_t *cfg = settings_get();
     if (cfg->mqtt_uri[0] == '\0') {
-        ESP_LOGW(TAG, "sin broker configurado, no publico");
+        ESP_LOGW(TAG, "no broker configured, not publishing");
         return;
     }
     if (s_client) return;
@@ -237,12 +243,12 @@ void ha_mqtt_start(void)
     };
     s_client = esp_mqtt_client_init(&mcfg);
     if (!s_client) {
-        ESP_LOGE(TAG, "no se pudo crear el cliente para '%s'", cfg->mqtt_uri);
+        ESP_LOGE(TAG, "could not create the client for '%s'", cfg->mqtt_uri);
         return;
     }
     esp_mqtt_client_register_event(s_client, ESP_EVENT_ANY_ID, mqtt_event, NULL);
     esp_mqtt_client_start(s_client);
-    ESP_LOGI(TAG, "cliente arrancado hacia %s", cfg->mqtt_uri);
+    ESP_LOGI(TAG, "client started towards %s", cfg->mqtt_uri);
 }
 
 void ha_mqtt_stop(void)
@@ -261,7 +267,7 @@ void ha_mqtt_set_available(bool available)
 {
     if (available == s_available) return;
     s_available = available;
-    ESP_LOGW(TAG, "disponibilidad -> %s", available ? "online" : "offline");
+    ESP_LOGW(TAG, "availability -> %s", available ? "online" : "offline");
     if (s_client && s_connected) {
         esp_mqtt_client_publish(s_client, s_avty_topic,
                                 available ? "online" : "offline", 0, 1, 1);
@@ -275,16 +281,16 @@ void ha_mqtt_publish(const air_sample_t *s)
     char json[512];
     int n = snprintf(json, sizeof(json), "{");
     for (int m = 0; m < AIR_METRIC_COUNT; m++) {
-        // Las metricas sin dato se omiten: HA conserva el ultimo valor
-        // conocido en vez de mostrar "desconocido" mientras el sensor calienta.
+        // Metrics without data are omitted: HA keeps the last known value
+        // instead of showing "unknown" while the sensor warms up.
         if (isnan(s->v[m])) continue;
         n += snprintf(json + n, sizeof(json) - n, "%s\"%s\":%.*f",
                       n > 1 ? "," : "", air_metric_key((air_metric_t)m),
                       air_metric_decimals((air_metric_t)m), s->v[m]);
     }
-    // El nivel va como identificador estable en ingles, NO traducido: si
-    // cambiara con el idioma de la pantalla romperia las automatizaciones de
-    // Home Assistant, que comparan contra el valor.
+    // The level goes as a stable English identifier, NOT translated: if it
+    // changed with the display language it would break Home Assistant
+    // automations, which compare against the value.
     static const char *const NIVEL[] = {"good", "fair", "moderate", "poor", "bad"};
     const air_level_t lvl = air_overall(s);
     n += snprintf(json + n, sizeof(json) - n, "%s\"level\":\"%s\",\"rssi\":%d",
@@ -300,9 +306,9 @@ void ha_mqtt_publish(const air_sample_t *s)
     }
     n += snprintf(json + n, sizeof(json) - n, "}");
 
-    // RETENIDO a proposito: quien se suscriba despues (Home Assistant o
-    // Homebridge al reiniciar) recibe el ultimo estado al instante en vez de
-    // quedarse a ciegas hasta el siguiente envio. Que el dato sea viejo si el
-    // aparato se cae ya lo cubre el tema de disponibilidad con el last will.
+    // RETAINED on purpose: whoever subscribes later (Home Assistant or
+    // Homebridge on restart) gets the last state immediately instead of being
+    // blind until the next send. Stale data if the device dies is already
+    // covered by the availability topic with the last will.
     esp_mqtt_client_publish(s_client, s_state_topic, json, n, 0, 1);
 }

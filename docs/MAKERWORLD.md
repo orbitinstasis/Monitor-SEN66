@@ -1,3 +1,5 @@
+> **Note (fork):** this is the original author's Spanish draft of the MakerWorld listing, kept for reference. The English version is [makerworld-en.md](makerworld-en.md).
+
 # Ficha para MakerWorld
 
 > **Publicado**: https://makerworld.com/en/models/3199590-airring-air-quality-monitor-mqtt

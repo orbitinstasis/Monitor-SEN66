@@ -1,4 +1,4 @@
-// WiFi (estacion + portal de configuracion) y hora por SNTP.
+// WiFi (station + configuration portal) and time via SNTP.
 #pragma once
 
 #include <stdbool.h>
@@ -10,27 +10,27 @@ typedef enum {
     NET_IDLE = 0,
     NET_CONNECTING,
     NET_CONNECTED,
-    NET_PORTAL,   // punto de acceso propio, esperando que configuren la red
+    NET_PORTAL,   // own access point, waiting for the network to be configured
 } net_state_t;
 
-// Levanta netif, el bucle de eventos y el driver WiFi. Debe llamarse una vez
-// y ANTES de que haga falta memoria interna contigua para TLS.
+// Brings up netif, the event loop and the WiFi driver. Must be called once and
+// BEFORE contiguous internal memory is needed for TLS.
 esp_err_t net_init(void);
 
-// Arranca la conexion segun los ajustes: si hay SSID, modo estacion; si no,
-// abre el punto de acceso de configuracion.
+// Starts the connection according to the settings: if there is an SSID,
+// station mode; otherwise it opens the configuration access point.
 esp_err_t net_start(void);
 
 net_state_t net_state(void);
-const char *net_ip(void);       // "192.168.1.42" o "" si no hay
-int net_rssi(void);             // dBm, 0 si no aplica
-const char *net_device_id(void);// "sen66-a1b2c3", estable por MAC
-const char *net_ap_ssid(void);  // SSID del portal
+const char *net_ip(void);       // "192.168.1.42" or "" if none
+int net_rssi(void);             // dBm, 0 if not applicable
+const char *net_device_id(void);// "sen66-a1b2c3", stable per MAC
+const char *net_ap_ssid(void);  // portal SSID
 
-// Ahorro de energia de la radio. Con batería compensa: el modem duerme entre
-// balizas. Enchufado lo dejamos apagado, que con DTIM el ping y MQTT se
-// vuelven erraticos.
+// Radio power saving. On battery it is worth it: the modem sleeps between
+// beacons. Plugged in we leave it off, because with DTIM ping and MQTT become
+// erratic.
 void net_set_power_save(bool enabled);
 
-// Callback opcional cuando SNTP sincroniza (para poner en hora el RTC).
+// Optional callback when SNTP syncs (to set the RTC).
 void net_set_time_sync_cb(void (*cb)(void));

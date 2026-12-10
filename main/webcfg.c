@@ -5,19 +5,26 @@
 #include "net.h"
 #include "pmu_axp2101.h"
 #include "sound.h"
+#include "tapo.h"
 #include "ui.h"
 #include "sen66.h"
 #include "settings.h"
 #include "version.h"
+#include "alarm.h"
+#include "alarm_config.h"
+#include "fork_features.h"
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "cJSON.h"
 #include "esp_app_desc.h"
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
@@ -27,15 +34,22 @@
 
 static const char *TAG = "webcfg";
 
+// Turns a numeric #define into a string literal, so alarm_config.h values can
+// be pasted into the page.
+#define WEB_STR_(x) #x
+#define WEB_STR(x) WEB_STR_(x)
+
 static httpd_handle_t s_server;
 static webcfg_sample_fn s_get_sample;
 static webcfg_recal_fn s_recal_request;
 static webcfg_recal_status_fn s_recal_status;
 static webcfg_fan_fn s_fan;
 static webcfg_fanclean_fn s_fanclean;
+static webcfg_history_fn s_get_history;
 
 void webcfg_set_fan(webcfg_fan_fn fn) { s_fan = fn; }
 void webcfg_set_fan_clean(webcfg_fanclean_fn fn) { s_fanclean = fn; }
+void webcfg_set_history(webcfg_history_fn fn) { s_get_history = fn; }
 
 void webcfg_set_co2_recal(webcfg_recal_fn request, webcfg_recal_status_fn status)
 {
@@ -43,10 +57,10 @@ void webcfg_set_co2_recal(webcfg_recal_fn request, webcfg_recal_status_fn status
     s_recal_status = status;
 }
 
-// ------------------------------------------------------------------- pagina
-// Una sola pagina, sin dependencias externas (no hay internet en el portal).
+// ------------------------------------------------------------------- page
+// A single page, no external dependencies (there is no internet in the portal).
 static const char k_page[] =
-"<!doctype html><html lang=es><meta charset=utf-8>\n"
+"<!doctype html><html lang=en><meta charset=utf-8>\n"
 "<meta name=viewport content='width=device-width,initial-scale=1'>\n"
 "<title>Monitor SEN66</title><style>\n"
 "*{box-sizing:border-box}\n"
@@ -75,131 +89,225 @@ static const char k_page[] =
 ".val{float:right;color:#94a3b8;font-variant-numeric:tabular-nums}\n"
 ".row{display:flex;gap:10px;flex-wrap:wrap}\n"
 ".row button{margin-top:0}\n"
+".pw{float:right;font-size:15px;font-weight:600;color:#94a3b8;margin-top:4px}\n"
+".rules th{text-align:left;font-size:12px;color:#94a3b8;font-weight:600;padding:4px}\n"
+".rules td{padding:4px;font-weight:400}\n"
+".rules td:last-child{text-align:center}\n"
+".rules input[type=number]{padding:6px 7px;font-size:14px}\n"
+".rules .u{color:#64748b;font-size:12px}\n"
+"button.q{margin:0 0 0 8px;padding:1px 8px;border-radius:50%;background:#334155;font-size:13px}\n"
+".help{background:#0f172a;border:1px solid #334155;border-radius:9px;padding:10px;margin-top:8px;font-size:13px;color:#cbd5e1}\n"
 "</style>\n"
-"<h1>Monitor SEN66</h1><div id=sub class=hint></div>\n"
+"<h1>Monitor SEN66<span id=pw class=pw></span></h1><div id=sub class=hint></div>\n"
 "\n"
-"<h2>Ahora mismo</h2><div class=card><table id=st></table></div>\n"
+"<h2>Right now</h2><div class=card><table id=st></table></div>\n"
 "\n"
-"<h2>Red</h2><div class=card><form id=f>\n"
+"<h2>Alarm</h2><div class=card>\n"
+"<div id=alst style='font-weight:600'>--</div>\n"
+"<div class=row style='margin-top:12px'>\n"
+"<button type=button onclick=silence()>Silence alarm</button>\n"
+"<button type=button class=alt onclick=\"post('/api/beep?alarm=1')\">Test alarm</button>\n"
+"</div>\n"
+"<div class=grid style='margin-top:12px'>\n"
+"<div><label>Snooze all alerts for (minutes)</label><input id=snz type=number min=1 max=" WEB_STR(ALARM_SNOOZE_MAX_MIN) " value=" WEB_STR(ALARM_SNOOZE_DEFAULT_MIN) "></div>\n"
+"<div class=row style='align-items:flex-end'>\n"
+"<button type=button class=alt onclick=snooze(document.getElementById('snz').value)>Snooze</button>\n"
+"<button type=button class=alt onclick=snooze(0)>Cancel snooze</button></div>\n"
+"</div>\n"
+"<div class=hint>An alarm beeps on and off and silences itself after <span id=rs>" WEB_STR(ALARM_RING_MAX_S) "</span> s. You can also silence it by touching the screen. A silenced alarm rings again only after the reading has gone back to normal and crossed the threshold again. Snooze keeps every alert quiet for that long (they are still logged); it is forgotten on restart.</div></div>\n"
+"\n"
+"<h2>Fan plug</h2><div class=card>\n"
+"<div id=tpst style='font-weight:600'>Not checked yet</div>\n"
+"<div class=row style='margin-top:12px'>\n"
+"<button type=button onclick=\"tapo('on')\">Fan on</button>\n"
+"<button type=button class=alt onclick=\"tapo('off')\">Fan off</button>\n"
+"<button type=button class=alt onclick=\"tapo('status')\">Check</button>\n"
+"</div>\n"
+"<div class=hint>Switches the TP-Link Tapo smart plug that powers the inline fan. Set the plug up below (Fan smart plug). Nothing switches it automatically. Each press takes a second or two; up to about 10 s if the plug does not answer.</div></div>\n"
+"\n"
+"<h2>Network</h2><div class=card><form id=f>\n"
 "<div class=grid>\n"
-"<div><label>Red WiFi</label><input name=wifi_ssid autocomplete=off></div>\n"
-"<div><label>Contrasena WiFi</label><input name=wifi_pass type=password placeholder='(sin cambios)' autocomplete=new-password></div>\n"
+"<div><label>WiFi network</label><input name=wifi_ssid autocomplete=off></div>\n"
+"<div><label>WiFi password</label><input name=wifi_pass type=password placeholder='(unchanged)' autocomplete=new-password></div>\n"
 "</div>\n"
 "<div class=grid>\n"
-"<div><label>Zona horaria</label><select name=tz>\n"
-"<option value='CET-1CEST,M3.5.0,M10.5.0/3'>Espana peninsular y Baleares</option>\n"
-"<option value='WET0WEST,M3.5.0/1,M10.5.0'>Canarias</option>\n"
-"<option value='CET-1CEST,M3.5.0,M10.5.0/3'>Europa central</option>\n"
-"<option value='GMT0BST,M3.5.0/1,M10.5.0'>Reino Unido</option>\n"
-"<option value='EST5EDT,M3.2.0,M11.1.0'>Nueva York</option>\n"
+"<div><label>Time zone</label><select name=tz>\n"
+"<option value='CET-1CEST,M3.5.0,M10.5.0/3'>Spain (mainland and Balearics)</option>\n"
+"<option value='WET0WEST,M3.5.0/1,M10.5.0'>Canary Islands</option>\n"
+"<option value='CET-1CEST,M3.5.0,M10.5.0/3'>Central Europe</option>\n"
+"<option value='GMT0BST,M3.5.0/1,M10.5.0'>United Kingdom</option>\n"
+"<option value='EST5EDT,M3.2.0,M11.1.0'>New York</option>\n"
 "<option value='UTC0'>UTC</option>\n"
 "</select></div>\n"
-"<div><label>Servidor de hora</label><input name=ntp></div>\n"
+"<div><label>Time server (NTP)</label><input name=ntp></div>\n"
 "</div>\n"
-"<div class=hint>Si tu zona no esta en la lista, el campo acepta cualquier cadena POSIX TZ al restaurar una copia.</div>\n"
+"<div class=hint>If your zone is not listed, the field accepts any POSIX TZ string when restoring a backup.</div>\n"
 "\n"
-"<h2 style='margin-top:22px'>Home Assistant y HomeKit</h2>\n"
-"<label>Broker MQTT</label><input name=mqtt_uri placeholder='mqtt://192.168.1.10:1883'>\n"
-"<div class=hint>Dejalo vacio si no quieres domotica: el aparato funciona solo igual.</div>\n"
+"<h2 style='margin-top:22px'>Home Assistant and HomeKit</h2>\n"
+"<label>MQTT broker</label><input name=mqtt_uri placeholder='mqtt://192.168.1.10:1883'>\n"
+"<div class=hint>Leave empty if you do not want smart home integration: the device works on its own either way.</div>\n"
 "<div class=grid>\n"
-"<div><label>Usuario</label><input name=mqtt_user autocomplete=off></div>\n"
-"<div><label>Contrasena</label><input name=mqtt_pass type=password placeholder='(sin cambios)' autocomplete=new-password></div>\n"
+"<div><label>Username</label><input name=mqtt_user autocomplete=off></div>\n"
+"<div><label>Password</label><input name=mqtt_pass type=password placeholder='(unchanged)' autocomplete=new-password></div>\n"
 "</div>\n"
 "<div class=grid>\n"
-"<div><label>Nombre del aparato</label><input name=device_name></div>\n"
-"<div><label>Prefijo de descubrimiento</label><input name=mqtt_prefix placeholder=homeassistant></div>\n"
+"<div><label>Device name</label><input name=device_name></div>\n"
+"<div><label>Discovery prefix</label><input name=mqtt_prefix placeholder=homeassistant></div>\n"
 "</div>\n"
-"<div class=hint>El prefijo hace que Home Assistant lo cree solo. Con Homebridge dejalo <b>vacio</b>.</div>\n"
+"<div class=hint>The prefix lets Home Assistant create the device automatically. With Homebridge, leave it <b>empty</b>.</div>\n"
 "\n"
-"<h2 style='margin-top:22px'>Pantalla</h2>\n"
-"<label>Idioma</label><select name=lang>\n"
-"<option value=es>Espanol</option><option value=en>English</option><option value=de>Deutsch</option>\n"
+"<h2 style='margin-top:22px'>Fan smart plug (TP-Link Tapo)</h2>\n"
+"<label>Plug IP address</label><input name=tapo_host placeholder='192.168.1.50' autocomplete=off>\n"
+"<div class=grid>\n"
+"<div><label>TP-Link account email</label><input name=tapo_user autocomplete=off></div>\n"
+"<div><label>TP-Link account password</label><input name=tapo_pass type=password placeholder='(unchanged)' autocomplete=new-password></div>\n"
+"</div>\n"
+"<div class=hint>The same email and password as the Tapo app; the email is case-sensitive. In the Tapo app, turn on Me &gt; Tapo Lab &gt; Third-Party Compatibility, and give the plug a fixed IP address in your router. Leave the IP empty to disable. The password is stored on this device in plain text, like the WiFi password. Some newer plug firmware uses a protocol this device does not speak; the Check button will say so.</div>\n"
+"\n"
+"<h2 style='margin-top:22px'>Display</h2>\n"
+"<label>Language</label><select name=lang>\n"
+"<option value=es>Espanol (Spanish)</option><option value=en>English</option><option value=de>Deutsch</option>\n"
 "</select>\n"
-"<label>Brillo <span class=val id=bv></span></label>\n"
+"<label>Brightness <span class=val id=bv></span></label>\n"
 "<input name=brightness type=range min=1 max=255 oninput=vivo(this)>\n"
-"<label>Brillo atenuado <span class=val id=nv></span></label>\n"
+"<label>Dimmed brightness <span class=val id=nv></span></label>\n"
 "<input name=night_brightness type=range min=0 max=255 oninput=vivo(this)>\n"
-"<div class=hint>Se aplican al instante para que los veas; se guardan al pulsar Guardar.</div>\n"
+"<div class=hint>Applied instantly so you can see them; saved when you press Save.</div>\n"
 "<div class=grid>\n"
-"<div><label>Atenuar tras</label><select name=screen_timeout_s>\n"
-"<option value=0>Nunca</option><option value=30>30 segundos</option>\n"
-"<option value=45>45 segundos</option><option value=60>1 minuto</option>\n"
-"<option value=300>5 minutos</option><option value=900>15 minutos</option>\n"
+"<div><label>Dim after</label><select name=screen_timeout_s>\n"
+"<option value=0>Never</option><option value=30>30 seconds</option>\n"
+"<option value=45>45 seconds</option><option value=60>1 minute</option>\n"
+"<option value=300>5 minutes</option><option value=900>15 minutes</option>\n"
 "</select></div>\n"
-"<div><label>Ventana de las graficas</label><select name=chart_span_min>\n"
-"<option value=30>30 minutos</option><option value=60>1 hora</option>\n"
-"<option value=180>3 horas</option><option value=360>6 horas</option>\n"
-"<option value=720>12 horas</option><option value=1440>24 horas</option>\n"
+"<div><label>Chart time window</label><select name=chart_span_min>\n"
+"<option value=30>30 minutes</option><option value=60>1 hour</option>\n"
+"<option value=180>3 hours</option><option value=360>6 hours</option>\n"
+"<option value=720>12 hours</option><option value=1440>24 hours</option>\n"
 "</select></div>\n"
 "</div>\n"
-"<label>Paginas visibles</label>\n"
-"<div class=pg><input type=checkbox id=pg0><span>Resumen</span></div>\n"
+"<label>Visible pages</label>\n"
+"<div class=pg><input type=checkbox id=pg0><span>Summary</span></div>\n"
 "<div class=pg><input type=checkbox id=pg1><span>CO2</span></div>\n"
-"<div class=pg><input type=checkbox id=pg2><span>Particulas</span></div>\n"
-"<div class=pg><input type=checkbox id=pg3><span>Gases (VOC y NOx)</span></div>\n"
-"<div class=pg><input type=checkbox id=pg4><span>Clima</span></div>\n"
-"<div class=pg><input type=checkbox id=pg5><span>Ruido</span></div>\n"
+"<div class=pg><input type=checkbox id=pg2><span>Particulates</span></div>\n"
+"<div class=pg><input type=checkbox id=pg3><span>Gases (VOC and NOx)</span></div>\n"
+"<div class=pg><input type=checkbox id=pg4><span>Climate</span></div>\n"
+"<div class=pg><input type=checkbox id=pg5><span>Noise</span></div>\n"
 "\n"
 "<h2 style='margin-top:22px'>Sensor</h2>\n"
 "<div class=grid>\n"
-"<div><label>Correccion de temperatura</label><input name=temp_offset type=number step=0.1></div>\n"
-"<div><label>Altitud (m)</label><input name=altitude_m type=number min=0 max=3000></div>\n"
+"<div><label>Temperature correction</label><input name=temp_offset type=number step=0.1></div>\n"
+"<div><label>Altitude (m)</label><input name=altitude_m type=number min=0 max=3000></div>\n"
 "</div>\n"
-"<div class=hint>La correccion se SUMA a la lectura: si marca de mas, va en negativo. Antes de tocarla, comparala con un termometro que no sea otro medidor de aire.</div>\n"
-"<label>Autocalibracion del CO2</label><select name=co2_asc>\n"
-"<option value=1>Activada (recomendado)</option><option value=0>Desactivada</option>\n"
+"<div class=hint>The correction is ADDED to the reading: if it reads high, use a negative value. Before changing it, compare against a thermometer that is not another air monitor.</div>\n"
+"<label>CO2 automatic self-calibration</label><select name=co2_asc>\n"
+"<option value=1>Enabled (recommended)</option><option value=0>Disabled</option>\n"
 "</select>\n"
-"<div class=hint>Da por hecho que el aparato ve aire fresco de vez en cuando. En un cuarto que nunca se ventila, desactivala.</div>\n"
-"<label>Calibracion del ruido (dB)</label><input name=noise_offset_db type=number min=0 max=200>\n"
-"<div class=hint>Se suma al nivel del microfono. Ajustala con un sonometro al lado y algo de ruido en la sala, no en silencio.</div>\n"
+"<div class=hint>Assumes the device sees fresh air now and then. In a room that is never aired, disable it.</div>\n"
+"<label>Noise calibration (dB)</label><input name=noise_offset_db type=number min=0 max=200>\n"
+"<div class=hint>Added to the microphone level. Adjust it with a sound meter next to the device and some noise in the room, not in silence.</div>\n"
 "\n"
-"<h2 style='margin-top:22px'>Aviso sonoro</h2>\n"
-"<label>Avisar cuando suba el CO2</label><select name=alarm_enabled>\n"
-"<option value=1>Si</option><option value=0>No</option>\n"
-"</select>\n"
+"<h2 style='margin-top:22px'>Sound alert</h2>\n"
+"<div class=hint>Tick the readings that should sound the alarm. It rings when a reading reaches <b>Alert at</b>, and can ring again only after the reading has dropped to <b>Re-arm at</b>, so a value hovering near the limit does not beep on and off. Press <b>?</b> (or hover over it) for suggested values.</div>\n"
+"<table class=rules><thead><tr><th>On</th><th>Reading</th><th>Alert at</th><th>Re-arm at</th><th></th></tr></thead><tbody id=rules></tbody></table>\n"
+"<div id=rhelp class=help hidden></div>\n"
+"<div class=pg style='margin-top:14px'><input type=checkbox name=alarm_voc_rise_en id=vre><span>Also alert on a sudden VOC jump</span><button type=button class=q id=q_rise onclick=\"help('rise')\">?</button></div>\n"
 "<div class=grid>\n"
-"<div><label>Avisar por encima de (ppm)</label><input name=alarm_co2_ppm type=number min=400 max=5000></div>\n"
-"<div><label>Callar por debajo de (ppm)</label><input name=alarm_clear_ppm type=number min=400 max=5000></div>\n"
+"<div><label>Jump of (index points)</label><input name=alarm_voc_rise type=number min=1 max=400></div>\n"
+"<div><label>Within (minutes)</label><input name=alarm_voc_rise_min type=number min=1 max=10></div>\n"
 "</div>\n"
-"<label>Volumen <span class=val id=av></span></label>\n"
+"<label>Volume <span class=val id=av></span></label>\n"
 "<input name=alarm_volume type=range min=0 max=100 oninput=vivo(this)>\n"
-"<div class=hint>El umbral para callar tiene que ser MENOR que el de avisar: esa diferencia evita que pite sin parar cuando el CO2 ronda el limite. Si los pones al reves, se corrige solo.</div>\n"
-"\n"
-"<button type=submit>Guardar y reiniciar</button></form><div id=msg></div></div>\n"
-"\n"
-"<h2>Mantenimiento</h2><div class=card>\n"
-"<div class=row>\n"
-"<button class=alt onclick=\"post('/api/fanclean')\">Limpiar ventilador</button>\n"
-"<button class=alt onclick=\"post('/api/beep')\">Probar sonido</button>\n"
-"<button class=alt onclick=\"post('/api/reboot')\">Reiniciar</button>\n"
+"<label style='margin-top:16px'>Alarm sound <button type=button class=q id=q_sound onclick=\"help('sound')\">?</button></label>\n"
+"<div class=grid>\n"
+"<div><label>Beep length (ms)</label><input name=alarm_beep_on_ms type=number min=" WEB_STR(ALARM_BEEP_MS_MIN) " max=" WEB_STR(ALARM_BEEP_MS_MAX) " step=10></div>\n"
+"<div><label>Gap between beeps (ms)</label><input name=alarm_beep_off_ms type=number min=" WEB_STR(ALARM_BEEP_MS_MIN) " max=" WEB_STR(ALARM_BEEP_MS_MAX) " step=10></div>\n"
+"<div><label>Tone (Hz)</label><input name=alarm_beep_hz type=number min=" WEB_STR(ALARM_BEEP_HZ_MIN) " max=" WEB_STR(ALARM_BEEP_HZ_MAX) " step=10></div>\n"
+"<div><label>Silence itself after (s)</label><input name=alarm_ring_s type=number min=" WEB_STR(ALARM_RING_S_MIN) " max=" WEB_STR(ALARM_RING_S_MAX) "></div>\n"
+"<div><label>Default snooze (minutes)</label><input name=alarm_snooze_min type=number min=1 max=" WEB_STR(ALARM_SNOOZE_MAX_MIN) "></div>\n"
 "</div>\n"
-"<div class=hint>Limpiar ventilador: 10 s a tope contra el polvo del canal de medida; unos 12 s sin lecturas. Se lanza solo una vez por semana.</div>\n"
-"<label style='margin-top:16px'>Recalibrar el CO2 con una referencia</label>\n"
+"<div class=hint>Saved with the rest of the form. Use Test alarm (top of the page) after saving to hear it.</div>\n"
+"\n"
+"<button type=submit>Save and restart</button></form><div id=msg></div></div>\n"
+"\n"
+"<h2>History</h2><div class=card>\n"
+"<div class=grid>\n"
+"<div><label>Metric</label><select id=hm onchange=hist()>\n"
+"<option value=voc>VOC index</option><option value=pm25>PM2.5</option><option value=co2>CO2</option>\n"
+"<option value=nox>NOx index</option><option value=pm1>PM1.0</option><option value=pm10>PM10</option>\n"
+"<option value=temperature>Temperature</option><option value=humidity>Humidity</option><option value=noise>Noise</option>\n"
+"</select></div>\n"
+"<div><label>Period</label><select id=hs onchange=hist()>\n"
+"<option value=60>1 hour</option><option value=180 selected>3 hours</option><option value=360>6 hours</option>\n"
+"<option value=720>12 hours</option><option value=1440>24 hours</option>\n"
+"</select></div>\n"
+"</div>\n"
+"<canvas id=hc style='width:100%;height:220px;margin-top:12px;display:block'></canvas>\n"
+"<div id=hmsg class=hint></div>\n"
+"<div class=row style='margin-top:12px'>\n"
+"<button type=button class=alt onclick=hist()>Refresh</button>\n"
+"<button type=button class=alt onclick=\"location='/api/history?download=1&span='+document.getElementById('hs').value\">Download CSV</button>\n"
+"</div>\n"
+"<div class=hint>One point per minute, kept in memory for the last 24 hours. It is lost on restart.</div></div>\n"
+"\n"
+"<h2>Maintenance</h2><div class=card>\n"
+"<div class=row>\n"
+"<button class=alt onclick=\"post('/api/fanclean')\">Clean fan</button>\n"
+"<button class=alt onclick=\"post('/api/beep')\">Test sound</button>\n"
+"<button class=alt onclick=\"post('/api/reboot')\">Restart</button>\n"
+"</div>\n"
+"<div class=hint>Clean fan: 10 s at full speed to clear dust from the measurement channel; about 12 s without readings. Runs automatically once a week.</div>\n"
+"<label style='margin-top:16px'>Recalibrate CO2 against a reference</label>\n"
 "<div class=grid><div><input id=frc type=number value=420 min=400 max=2000></div>\n"
-"<div><button class=alt style='margin-top:0;width:100%' onclick=recal()>Recalibrar</button></div></div>\n"
-"<div class=hint style='color:#facc15'>Solo con una referencia de verdad: saca el aparato al aire libre, lejos de personas, dejalo medir 5 minutos y usa 420 ppm. Con un valor inventado se estropea la medida en vez de arreglarla, y queda guardado en el sensor.</div>\n"
+"<div><button class=alt style='margin-top:0;width:100%' onclick=recal()>Recalibrate</button></div></div>\n"
+"<div class=hint style='color:#facc15'>Only with a real reference: take the device outdoors, away from people, let it measure for 5 minutes and use 420 ppm. A made-up value ruins the measurement instead of fixing it, and it is stored in the sensor.</div>\n"
 "<div id=frcmsg class=hint></div>\n"
-"<label style='margin-top:16px'>Actualizar firmware (.bin)</label>\n"
+"<label style='margin-top:16px'>Update firmware (.bin)</label>\n"
 "<input type=file id=fw accept='.bin'>\n"
-"<button class=alt onclick=ota()>Subir e instalar</button>\n"
+"<button class=alt onclick=ota()>Upload and install</button>\n"
 "<div id=otamsg class=hint></div></div>\n"
 "\n"
-"<h2>Copia de seguridad</h2><div class=card>\n"
-"<div class=hint>Guarda los ajustes en un fichero para recuperarlos si alguna vez se borra la memoria.</div>\n"
+"<h2>Backup</h2><div class=card>\n"
+"<div class=hint>Saves the settings to a file so you can recover them if the memory is ever erased.</div>\n"
 "<div class=row style='margin-top:12px'>\n"
-"<button type=button class=alt onclick=\"location='/api/backup'\">Descargar</button>\n"
-"<button type=button class=alt onclick=\"location='/api/backup?secrets=1'\">Descargar con contrasenas</button>\n"
+"<button type=button class=alt onclick=\"location='/api/backup'\">Download</button>\n"
+"<button type=button class=alt onclick=\"location='/api/backup?secrets=1'\">Download with passwords</button>\n"
 "</div>\n"
-"<div class=hint style='color:#facc15'>El fichero con contrasenas lleva la de tu WiFi en claro: guardalo donde guardarias una contrasena.</div>\n"
-"<label>Restaurar desde fichero</label><input type=file id=bk accept=.json>\n"
-"<button type=button onclick=restore()>Restaurar</button>\n"
+"<div class=hint style='color:#facc15'>The file with passwords contains your WiFi password in plain text: store it where you would store a password.</div>\n"
+"<label>Restore from file</label><input type=file id=bk accept=.json>\n"
+"<button type=button onclick=restore()>Restore</button>\n"
 "<div id=bkmsg class=hint></div></div>\n"
 "\n"
 "<script>\n"
 "const M={co2:['CO2','ppm'],pm25:['PM2.5','ug/m3'],pm10:['PM10','ug/m3'],\n"
-"pm1:['PM1.0','ug/m3'],pm4:['PM4.0','ug/m3'],temperature:['Temperatura','C'],\n"
-"humidity:['Humedad','%'],voc:['VOC',''],nox:['NOx',''],noise:['Ruido','dB']};\n"
-"const NIV={good:'Bueno',fair:'Aceptable',moderate:'Regular',poor:'Malo',bad:'Muy malo'};\n"
+"pm1:['PM1.0','ug/m3'],pm4:['PM4.0','ug/m3'],temperature:['Temperature','C'],\n"
+"humidity:['Humidity','%'],voc:['VOC','index'],nox:['NOx','index'],noise:['Noise','dB']};\n"
+"const NIV={good:'Good',fair:'Fair',moderate:'Moderate',poor:'Poor',bad:'Very poor'};\n"
+"let RM={},HS='';\n"
+"const HT={\n"
+"co2:r=>'Suggested: alert '+r.d_on+', re-arm '+r.d_off+' ppm. Outdoor air is about 420 ppm; around 1000-1500 ppm is where ventilation guidance says to open a window. Mostly a measure of people breathing, not of printer fumes.',\n"
+"pm25:r=>'Suggested: alert '+r.d_on+', re-arm '+r.d_off+' ug/m3. 35 is the US EPA 24-hour limit; the WHO 2021 daily guideline is stricter (15). Measured by mass, so it misses most ultrafine particles from a 3D printer: treat it as a backup to VOC.',\n"
+"pm1:r=>'Suggested if used: '+r.d_on+' / '+r.d_off+' ug/m3. Follows PM2.5 closely on this sensor, so enabling both usually just doubles up.',\n"
+"pm4:r=>'Suggested if used: '+r.d_on+' / '+r.d_off+' ug/m3. Sits between PM2.5 and PM10; rarely needed on its own.',\n"
+"pm10:r=>'Suggested if used: '+r.d_on+' / '+r.d_off+' ug/m3. 50 is the UK daily PM10 objective (WHO 2021: 45). Picks up coarse dust from sanding, cleaning and cooking.',\n"
+"voc:r=>'Suggested: alert '+r.d_on+', re-arm '+r.d_off+'. The VOC index is relative: 100 is the normal air of this room, learned over about a day, so it shows change rather than an absolute amount. Solvents, cooking and printer fumes push it up. See also the jump alert below.',\n"
+"nox:r=>'Suggested if used: '+r.d_on+' / '+r.d_off+'. NOx index, where 1 is normal. Gas hobs and traffic raise it; it is not a main 3D printing emission.',\n"
+"temperature:r=>'Off by default: comfort, not pollution. '+r.d_on+' / '+r.d_off+' C would warn of an overheating room. Alerts on rising values only.',\n"
+"humidity:r=>'Off by default. '+r.d_on+' / '+r.d_off+' %: humidity above about 70 % for long periods encourages mould. Alerts on rising values only, so there is no too-dry alert.',\n"
+"noise:r=>'Off by default. '+r.d_on+' / '+r.d_off+' dB. The level is unweighted and instantaneous, and readings below about 50 dB are not meaningful on this device (see the README).',\n"
+"rise:()=>'Suggested: '+RM.rise_d+' points within '+RM.rise_min_d+' minutes. Catches a sudden leak earlier than the absolute VOC threshold; slow drift over the day does not trigger it. It rings once and re-arms when the rise settles, without the all-clear tone.',\n"
+"sound:()=>'Defaults: " WEB_STR(ALARM_BEEP_ON_MS) " ms beep, " WEB_STR(ALARM_BEEP_OFF_MS) " ms gap, " WEB_STR(ALARM_BEEP_HZ) " Hz, silence after " WEB_STR(ALARM_RING_MAX_S) " s, snooze " WEB_STR(ALARM_SNOOZE_DEFAULT_MIN) " min. Small speakers are loudest around 1000-3000 Hz. The on/off pattern avoids the three-beep rhythm of smoke and CO alarms so it is not mistaken for one.'};\n"
+"function esc(t){return String(t).replace(/[&<>\"']/g,c=>'&#'+c.charCodeAt(0)+';')}\n"
+"function rules(c){RM=c;const R=c.rules||[];let h='';\n"
+" for(const r of R){const st=r.dec?'0.1':'1',lim=' min='+r.min+' max='+r.max+' step='+st;\n"
+"  h+='<tr><td><input type=checkbox name=rule_'+r.k+'_en></td><td>'+esc(r.name)+' <span class=u>'+esc(r.unit)+'</span></td>'\n"
+"   +'<td><input type=number name=rule_'+r.k+'_on'+lim+'></td><td><input type=number name=rule_'+r.k+'_off'+lim+'></td>'\n"
+"   +'<td><button type=button class=q id=q_'+r.k+' onclick=\"help(\\''+r.k+'\\')\">?</button></td></tr>'}\n"
+" document.getElementById('rules').innerHTML=h;\n"
+" for(const r of R){const b=document.getElementById('q_'+r.k);if(b&&HT[r.k])b.title=HT[r.k](r)}\n"
+" for(const k of ['rise','sound'])document.getElementById('q_'+k).title=HT[k]()}\n"
+"function help(k){const e=document.getElementById('rhelp');\n"
+" if(HS==k&&!e.hidden){e.hidden=true;return}\n"
+" const r=(RM.rules||[]).find(x=>x.k==k);e.textContent=HT[k]?HT[k](r):'';e.hidden=false;HS=k}\n"
 "function vivo(e){\n"
 " const s={brightness:'bv',night_brightness:'nv',alarm_volume:'av'}[e.name];\n"
 " if(s)document.getElementById(s).textContent=e.value;\n"
@@ -207,48 +315,93 @@ static const char k_page[] =
 "}\n"
 "async function refresh(){const s=await(await fetch('/api/state')).json();\n"
 " document.getElementById('sub').textContent=s.name+' - v'+s.version+' - '+s.id+' - '+s.ip;\n"
-" let h='';for(const k in M){const v=s[k];\n"
+" let h='';for(const k in M){if(!(k in s))continue;const v=s[k];\n"
 "  h+='<tr><td>'+M[k][0]+'</td><td>'+(v==null?'--':v+' '+M[k][1])+'</td></tr>'}\n"
-" h+='<tr><td>Calidad del aire</td><td>'+(NIV[s.level]||s.level||'--')+'</td></tr>';\n"
+" h+='<tr><td>Air quality</td><td>'+(NIV[s.level]||s.level||'--')+'</td></tr>';\n"
 " h+='<tr><td>Sensor</td><td class='+(s.sensor=='OK'?'ok':'warn')+'>'+s.sensor+'</td></tr>';\n"
-" h+='<tr><td>Home Assistant</td><td class='+(s.mqtt?'ok':'warn')+'>'+(s.mqtt?'conectado':'sin conexion')+'</td></tr>';\n"
-" if(s.bat_pct!=null)h+='<tr><td>Bateria</td><td>'+s.bat_pct+' % '+(s.charging?'(cargando)':(s.usb?'(con USB)':'(en bateria)'))+'</td></tr>';\n"
+" h+='<tr><td>Home Assistant</td><td class='+(s.mqtt?'ok':'warn')+'>'+(s.mqtt?'connected':'not connected')+'</td></tr>';\n"
+" let pw='';\n"
+" if(s.bat_pct!=null){pw='\\u{1F50B} '+s.bat_pct+'%'+(s.charging?' ⚡':'')+(s.usb?' \\u{1F50C}':'');\n"
+"  h+='<tr><td>Power</td><td>Battery '+s.bat_pct+' % '+(s.charging?'(charging)':(s.usb?'(on USB)':'(on battery)'))+'</td></tr>'}\n"
+" else if(s.usb){pw='\\u{1F50C} USB';h+='<tr><td>Power</td><td>USB (no battery)</td></tr>'}\n"
+" document.getElementById('pw').textContent=pw;\n"
+
 " document.getElementById('st').innerHTML=h;\n"
-" if(s.co2_recal)document.getElementById('frcmsg').textContent=s.co2_recal}\n"
+" if(s.co2_recal)document.getElementById('frcmsg').textContent=s.co2_recal;\n"
+" const a=document.getElementById('alst');\n"
+" if(s.ringing){a.textContent='ALARM RINGING';a.style.color='#ef4444'}\n"
+" else if(s.snooze_s>0){a.textContent='Alerts snoozed: '+Math.ceil(s.snooze_s/60)+' min left';a.style.color='#facc15'}\n"
+" else{a.textContent='No alarm ringing';a.style.color='#22c55e'}}\n"
+"async function silence(){await post('/api/silence');refresh()}\n"
+"async function tapo(a){const e=document.getElementById('tpst');e.textContent='Talking to the plug...';e.style.color='#94a3b8';\n"
+" try{const r=await(await fetch('/api/tapo?do='+a,{method:'POST'})).json();\n"
+"  e.textContent=r.ok?('Fan '+(r.on?'ON':'OFF')):('Error: '+r.msg);e.style.color=r.ok?(r.on?'#22c55e':'#94a3b8'):'#ef4444'}\n"
+" catch(x){e.textContent='No answer from the monitor';e.style.color='#ef4444'}}\n"
+"async function snooze(m){await post('/api/snooze?min='+(parseInt(m)||0));refresh()}\n"
 "async function load(){const c=await(await fetch('/api/settings')).json();\n"
+" rules(c);\n"
+" if(!(c.rules||[]).some(r=>r.k=='noise')){const o=document.querySelector('#hm option[value=noise]');if(o)o.remove();\n"
+"  const n=document.forms.f.noise_offset_db;if(n){n.style.display='none';if(n.previousElementSibling)n.previousElementSibling.style.display='none';if(n.nextElementSibling)n.nextElementSibling.style.display='none'}\n"
+"  const p5=document.getElementById('pg5');if(p5&&p5.parentElement)p5.parentElement.style.display='none'}\n"
+" if(c.alarm_snooze_min)document.getElementById('snz').value=c.alarm_snooze_min;\n"
+" if(c.alarm_ring_s)document.getElementById('rs').textContent=c.alarm_ring_s;\n"
 " for(const [k,v] of Object.entries(c)){\n"
 "  if(k=='pages_mask'){for(let i=0;i<6;i++)document.getElementById('pg'+i).checked=!!(v>>i&1);continue}\n"
-"  const e=document.forms.f[k];if(!e)continue;\n"
+"  const e=document.forms.f[k];if(!e||!e.type)continue;\n"
+"  if(e.type=='checkbox'){e.checked=!!+v;continue}\n"
 "  e.value=v;\n"
 "  if(e.type=='select-one'&&e.selectedIndex<0){\n"
-"   const o=document.createElement('option');o.value=v;o.textContent=v+' (actual)';\n"
+"   const o=document.createElement('option');o.value=v;o.textContent=v+' (current)';\n"
 "   e.appendChild(o);e.value=v}\n"
 "  if(e.type=='range'){const s={brightness:'bv',night_brightness:'nv',alarm_volume:'av'}[k];\n"
 "   if(s)document.getElementById(s).textContent=e.value}}}\n"
 "document.getElementById('f').onsubmit=async ev=>{ev.preventDefault();\n"
-" const d=Object.fromEntries(new FormData(ev.target));\n"
+" const d=Object.fromEntries(new FormData(ev.target));\n"" for(const e of ev.target.querySelectorAll('input[type=checkbox][name]'))d[e.name]=e.checked?1:0;\n"
 " let m=0;for(let i=0;i<6;i++)if(document.getElementById('pg'+i).checked)m|=1<<i;\n"
 " d.pages_mask=m||1;\n"
 " const r=await fetch('/api/settings',{method:'POST',body:JSON.stringify(d)});\n"
-" document.getElementById('msg').textContent=r.ok?'Guardado. Reiniciando...':'Error al guardar'};\n"
+" document.getElementById('msg').textContent=r.ok?'Saved. Restarting...':'Error saving'};\n"
 "async function post(u){const r=await fetch(u,{method:'POST'});\n"
 " document.getElementById('msg').textContent=(r.ok?'':'Error: ')+await r.text()}\n"
 "async function recal(){const p=document.getElementById('frc').value;\n"
 " const m=document.getElementById('frcmsg');\n"
-" if(!confirm('Recalibrar el CO2 a '+p+' ppm? Queda guardado en el sensor.'))return;\n"
-" m.textContent='Pidiendo...';\n"
+" if(!confirm('Recalibrate CO2 to '+p+' ppm? This is stored in the sensor.'))return;\n"
+" m.textContent='Requesting...';\n"
 " const r=await fetch('/api/co2recal?ppm='+p,{method:'POST'});\n"
 " m.textContent=await r.text()}\n"
 "async function ota(){const f=document.getElementById('fw').files[0];if(!f)return;\n"
-" const m=document.getElementById('otamsg');m.textContent='Subiendo '+f.size+' bytes...';\n"
+" const m=document.getElementById('otamsg');m.textContent='Uploading '+f.size+' bytes...';\n"
 " const r=await fetch('/api/ota',{method:'POST',body:f});\n"
-" m.textContent=r.ok?'Instalado, reiniciando...':'Error: '+await r.text()}\n"
+" m.textContent=r.ok?'Installed, restarting...':'Error: '+await r.text()}\n"
 "async function restore(){const f=document.getElementById('bk').files[0];\n"
-" const m=document.getElementById('bkmsg');if(!f){m.textContent='Elige un fichero';return}\n"
-" let d;try{d=JSON.parse(await f.text())}catch(e){m.textContent='No es un JSON valido';return}\n"
+" const m=document.getElementById('bkmsg');if(!f){m.textContent='Choose a file';return}\n"
+" let d;try{d=JSON.parse(await f.text())}catch(e){m.textContent='Not a valid JSON file';return}\n"
 " const r=await fetch('/api/settings',{method:'POST',body:JSON.stringify(d)});\n"
-" m.textContent=r.ok?'Restaurado. Reiniciando...':'Error al restaurar'}\n"
-"load();refresh();setInterval(refresh,5000);\n"
+" m.textContent=r.ok?'Restored. Restarting...':'Error restoring'}\n"
+"const U={voc:'index',nox:'index',pm25:'ug/m3',pm1:'ug/m3',pm4:'ug/m3',pm10:'ug/m3',co2:'ppm',temperature:'C',humidity:'%',noise:'dB'};\n"
+"async function hist(){const sp=document.getElementById('hs').value,mk=document.getElementById('hm').value;\n"
+" const msg=document.getElementById('hmsg');let t;\n"
+" try{t=await(await fetch('/api/history?span='+sp)).text()}catch(e){msg.textContent='Could not load history';return}\n"
+" const L=t.trim().split('\\n'),H=L[0].split(','),c=H.indexOf(mk),P=[];\n"
+" for(let i=1;i<L.length;i++){const r=L[i].split(',');const v=parseFloat(r[c]);P.push([+r[1],isNaN(v)?null:v])}\n"
+" draw(P,mk,+sp)}\n"
+"function draw(P,mk,sp){const cv=document.getElementById('hc'),g=cv.getContext('2d'),d=devicePixelRatio||1;\n"
+" const W=cv.width=cv.clientWidth*d,H=cv.height=220*d;g.clearRect(0,0,W,H);\n"
+" const V=P.filter(p=>p[1]!=null),msg=document.getElementById('hmsg');\n"
+" if(!V.length){msg.textContent='No data yet for this period.';return}\n"
+" let lo=Math.min(...V.map(p=>p[1])),hi=Math.max(...V.map(p=>p[1]));if(hi-lo<1){hi+=0.5;lo-=0.5}\n"
+" const t1=P.length?P[P.length-1][0]:Date.now()/1000,t0=t1-sp*60,pad=30*d;\n"
+" const X=t=>pad+(t-t0)/(t1-t0)*(W-pad*1.3),Y=v=>H-pad-(v-lo)/(hi-lo)*(H-pad*1.7);\n"
+" g.strokeStyle='#334155';g.lineWidth=d;g.beginPath();g.moveTo(pad,Y(lo));g.lineTo(W,Y(lo));g.moveTo(pad,Y(hi));g.lineTo(W,Y(hi));g.stroke();\n"
+" g.fillStyle='#94a3b8';g.font=(11*d)+'px system-ui';\n"
+" g.fillText(hi.toFixed(hi<20?1:0)+' '+U[mk],2,Y(hi)-4*d);g.fillText(lo.toFixed(lo<20?1:0),2,Y(lo)+4*d);\n"
+" const f=t=>new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});\n"
+" g.fillText(f(t0),pad,H-8*d);g.fillText(f(t1),W-50*d,H-8*d);\n"
+" g.strokeStyle='#38bdf8';g.lineWidth=2*d;g.beginPath();let on=false;\n"
+" for(const p of P){if(p[1]==null){on=false;continue}const x=X(p[0]),y=Y(p[1]);if(on)g.lineTo(x,y);else g.moveTo(x,y);on=true}\n"
+" g.stroke();const last=V[V.length-1][1];\n"
+" msg.textContent='Latest '+last+' '+U[mk]+', range '+lo.toFixed(1)+' to '+hi.toFixed(1)+' '+U[mk]+' over '+(sp>=60?sp/60+' h':sp+' min')}\n"
+"load();refresh();hist();setInterval(refresh,5000);setInterval(hist,60000);\n"
 "</script></html>\n";
 
 static esp_err_t h_root(httpd_req_t *req)
@@ -257,7 +410,7 @@ static esp_err_t h_root(httpd_req_t *req)
     return httpd_resp_send(req, k_page, HTTPD_RESP_USE_STRLEN);
 }
 
-// -------------------------------------------------------------------- estado
+// -------------------------------------------------------------------- status
 static esp_err_t h_state(httpd_req_t *req)
 {
     air_sample_t s;
@@ -267,20 +420,22 @@ static esp_err_t h_state(httpd_req_t *req)
     uint32_t status = 0;
     char sensor[96];
     if (!sen66_present()) {
-        snprintf(sensor, sizeof(sensor), "no detectado");
+        snprintf(sensor, sizeof(sensor), "not detected");
     } else if (sen66_read_status(&status) == ESP_OK) {
         sen66_status_text(status, sensor, sizeof(sensor));
     } else {
-        snprintf(sensor, sizeof(sensor), "sin respuesta");
+        snprintf(sensor, sizeof(sensor), "no response");
     }
 
-    char json[880];
+    char json[1280];
     int n = snprintf(json, sizeof(json),
         "{\"name\":\"%s\",\"version\":\"%s\",\"id\":\"%s\",\"ip\":\"%s\","
         "\"rssi\":%d,\"mqtt\":%s,\"sensor\":\"%s\",\"age_s\":%u,",
         settings_get()->device_name, APP_VERSION, net_device_id(),
-        net_ip()[0] ? net_ip() : "sin IP", net_rssi(),
+        net_ip()[0] ? net_ip() : "no IP", net_rssi(),
         ha_mqtt_connected() ? "true" : "false", sensor, (unsigned)s.age_s);
+    n += snprintf(json + n, sizeof(json) - n, "\"ringing\":%s,\"snooze_s\":%u,",
+                  sound_ringing() ? "true" : "false", (unsigned)sound_snooze_left_s());
 
     uint32_t idle_s = 0; bool dimmed = false, idle_shown = false;
     ui_idle_debug(&idle_s, &dimmed, &idle_shown);
@@ -289,17 +444,22 @@ static esp_err_t h_state(httpd_req_t *req)
                   (unsigned)idle_s, dimmed ? "true" : "false",
                   idle_shown ? "true" : "false");
 
-    // Bateria: es lo unico que se puede consultar con el USB fuera, asi que
-    // es la herramienta para medir el consumo real en descarga.
+    // Battery: it is the only thing that can be queried with USB unplugged, so
+    // it is the tool for measuring real consumption while discharging.
+    // "usb" is reported whenever the PMU answers, battery or not, so the
+    // panel can show "USB power" on a device without a battery.
     pmu_status_t b;
-    if (pmu_available() && pmu_read(&b) == ESP_OK && b.present) {
-        n += snprintf(json + n, sizeof(json) - n,
-                      "\"bat_pct\":%d,\"bat_mv\":%u,\"charging\":%s,\"usb\":%s,",
-                      b.percent, b.millivolts,
-                      b.charging ? "true" : "false", b.vbus ? "true" : "false");
+    if (pmu_available() && pmu_read(&b) == ESP_OK) {
+        n += snprintf(json + n, sizeof(json) - n, "\"usb\":%s,", b.vbus ? "true" : "false");
+        if (b.present) {
+            n += snprintf(json + n, sizeof(json) - n,
+                          "\"bat_pct\":%d,\"bat_mv\":%u,\"charging\":%s,",
+                          b.percent, b.millivolts, b.charging ? "true" : "false");
+        }
     }
 
     for (int m = 0; m < AIR_METRIC_COUNT; m++) {
+        if (m == AIR_NOISE && !FEATURE_MICROPHONE) continue; // no sound meter
         const char *key = air_metric_key((air_metric_t)m);
         if (isnan(s.v[m])) {
             n += snprintf(json + n, sizeof(json) - n, "\"%s\":null,", key);
@@ -333,31 +493,111 @@ static esp_err_t h_state(httpd_req_t *req)
     return httpd_resp_send(req, json, n);
 }
 
-// ------------------------------------------------------------- configuracion
+// ------------------------------------------------------------- settings
+// Appends with snprintf semantics but never runs past the buffer: `*n` stops
+// at len - 1 if the output is truncated (and the caller sees n >= len - 1).
+static void jappend(char *buf, size_t len, int *n, const char *fmt, ...)
+    __attribute__((format(printf, 4, 5)));
+static void jappend(char *buf, size_t len, int *n, const char *fmt, ...)
+{
+    if (*n < 0 || (size_t)*n >= len - 1) return;
+    va_list ap;
+    va_start(ap, fmt);
+    const int w = vsnprintf(buf + *n, len - *n, fmt, ap);
+    va_end(ap);
+    if (w < 0) return;
+    *n = ((size_t)(*n + w) >= len) ? (int)len - 1 : *n + w;
+}
+
+// The alarm settings as flat JSON keys (no braces, no leading comma), shared
+// by GET /api/settings and the backup so a backup restores through the same
+// POST /api/settings. Rules are rule_<metric key>_en/_on/_off.
+static void json_alarm(char *buf, size_t len, int *n, const settings_t *c)
+{
+    jappend(buf, len, n, "\"alarm_volume\":%u", c->alarm_volume);
+    for (int i = 0; i < AIR_METRIC_COUNT; i++) {
+        const air_metric_t m = (air_metric_t)i;
+        const char *k = air_metric_key(m);
+        const int dec = air_metric_decimals(m) ? 1 : 0;
+        const alarm_rule_t *r = &c->alarm_rule[m];
+        jappend(buf, len, n, ",\"rule_%s_en\":%d,\"rule_%s_on\":%.*f,\"rule_%s_off\":%.*f",
+                k, r->enabled ? 1 : 0, k, dec, r->on, k, dec, r->off);
+    }
+    jappend(buf, len, n,
+            ",\"alarm_voc_rise_en\":%d,\"alarm_voc_rise\":%u,\"alarm_voc_rise_min\":%u"
+            ",\"alarm_beep_on_ms\":%u,\"alarm_beep_off_ms\":%u,\"alarm_beep_hz\":%u"
+            ",\"alarm_ring_s\":%u,\"alarm_snooze_min\":%u",
+            c->alarm_voc_rise_enabled ? 1 : 0, c->alarm_voc_rise, c->alarm_voc_rise_min,
+            c->alarm_beep_on_ms, c->alarm_beep_off_ms, c->alarm_beep_hz,
+            c->alarm_ring_s, c->alarm_snooze_min);
+}
+
+// Ranges and suggested defaults of every rule, for the panel's table and its
+// help text. Only in GET /api/settings, not in the backup.
+static void json_rule_meta(char *buf, size_t len, int *n)
+{
+    jappend(buf, len, n, "\"rules\":[");
+    bool first = true;
+    for (int i = 0; i < AIR_METRIC_COUNT; i++) {
+        const air_metric_t m = (air_metric_t)i;
+        if (m == AIR_NOISE && !FEATURE_MICROPHONE) continue; // no sound meter
+        const alarm_limits_t *l = alarm_rule_limits(m);
+        const int dec = air_metric_decimals(m) ? 1 : 0;
+        jappend(buf, len, n,
+                "%s{\"k\":\"%s\",\"name\":\"%s\",\"unit\":\"%s\",\"dec\":%d,"
+                "\"min\":%.*f,\"max\":%.*f,\"d_on\":%.*f,\"d_off\":%.*f,\"d_en\":%d}",
+                first ? "" : ",", air_metric_key(m), air_metric_label(m),
+                air_metric_unit_ui(m), dec, dec, l->min, dec, l->max,
+                dec, l->on, dec, l->off, l->enabled ? 1 : 0);
+        first = false;
+    }
+    jappend(buf, len, n,
+            "],\"rise_d\":%d,\"rise_min_d\":%d,\"rise_max\":%d,\"rise_min_max\":%d",
+            ALARM_VOC_RISE_DEFAULT, ALARM_VOC_RISE_MIN_DEFAULT,
+            ALARM_VOC_RISE_MAX, ALARM_VOC_RISE_MIN_MAX);
+}
+
+#define SETTINGS_JSON_MAX 4096
+
 static esp_err_t h_settings_get(httpd_req_t *req)
 {
     const settings_t *c = settings_get();
-    char json[900];
-    // Las contrasenas nunca se devuelven; el formulario las deja en blanco y
-    // solo se cambian si se escribe algo.
-    int n = snprintf(json, sizeof(json),
+    char *json = malloc(SETTINGS_JSON_MAX);
+    if (!json) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+        return ESP_FAIL;
+    }
+    int n = 0;
+    // Passwords are never returned; the form leaves them blank and they only
+    // change if something is typed.
+    jappend(json, SETTINGS_JSON_MAX, &n,
         "{\"wifi_ssid\":\"%s\",\"mqtt_uri\":\"%s\",\"mqtt_user\":\"%s\","
         "\"mqtt_prefix\":\"%s\",\"device_name\":\"%s\",\"lang\":\"%s\","
         "\"tz\":\"%s\",\"ntp\":\"%s\","
         "\"brightness\":%u,\"night_brightness\":%u,\"screen_timeout_s\":%u,"
         "\"page_dwell_s\":%u,\"chart_span_min\":%u,\"pages_mask\":%u,"
         "\"temp_offset\":%.1f,\"altitude_m\":%u,\"co2_asc\":%d,"
-        "\"alarm_enabled\":%d,\"alarm_co2_ppm\":%u,\"alarm_clear_ppm\":%u,"
-        "\"alarm_volume\":%u,\"noise_offset_db\":%d}",
+        "\"noise_offset_db\":%d,\"tapo_host\":\"%s\",\"tapo_user\":\"%s\",",
         c->wifi_ssid, c->mqtt_uri, c->mqtt_user, c->mqtt_prefix, c->device_name, c->lang,
         c->tz, c->ntp, c->brightness, c->night_brightness, c->screen_timeout_s,
         c->page_dwell_s, c->chart_span_min, c->pages_mask,
         c->temp_offset_dc / 10.0f, c->altitude_m, c->co2_asc ? 1 : 0,
-        c->alarm_enabled ? 1 : 0, c->alarm_co2_ppm, c->alarm_clear_ppm,
-        c->alarm_volume, c->noise_offset_db);
+        c->noise_offset_db, c->tapo_host, c->tapo_user);
+    json_alarm(json, SETTINGS_JSON_MAX, &n, c);
+    jappend(json, SETTINGS_JSON_MAX, &n, ",");
+    json_rule_meta(json, SETTINGS_JSON_MAX, &n);
+    jappend(json, SETTINGS_JSON_MAX, &n, "}");
 
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_send(req, json, n);
+    esp_err_t err;
+    if (n >= SETTINGS_JSON_MAX - 1) {
+        ESP_LOGE(TAG, "settings JSON truncated");
+        err = httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "settings too large");
+    } else {
+        httpd_resp_set_type(req, "application/json");
+        err = httpd_resp_send(req, json, n);
+    }
+    free(json);
+    return err;
 }
 
 static void copy_str(const cJSON *root, const char *key, char *dst, size_t len,
@@ -369,30 +609,52 @@ static void copy_str(const cJSON *root, const char *key, char *dst, size_t len,
     strlcpy(dst, it->valuestring, len);
 }
 
-// Los <input> llegan como cadenas aunque sean numericos, asi que se aceptan
-// las dos formas.
+// The <input>s arrive as strings even when numeric, so both forms are
+// accepted.
 static bool get_num(const cJSON *root, const char *key, double *out)
 {
     const cJSON *it = cJSON_GetObjectItemCaseSensitive(root, key);
-    if (cJSON_IsNumber(it)) { *out = it->valuedouble; return true; }
+    // Non-finite values (NaN, inf) are ignored: converting them to an integer
+    // field is undefined behaviour in C.
+    if (cJSON_IsNumber(it)) {
+        if (!isfinite(it->valuedouble)) return false;
+        *out = it->valuedouble;
+        return true;
+    }
     if (cJSON_IsString(it) && it->valuestring && it->valuestring[0]) {
-        *out = atof(it->valuestring);
+        // strtod rather than atof: text that is not a number is ignored
+        // instead of silently becoming 0.
+        char *end = NULL;
+        const double v = strtod(it->valuestring, &end);
+        if (end == it->valuestring || !isfinite(v)) return false;
+        *out = v;
         return true;
     }
     return false;
 }
 
+// Clamps before converting: a negative or huge double cast straight to an
+// unsigned type is undefined behaviour in C.
+static uint16_t num_u16(double d, uint16_t lo, uint16_t hi)
+{
+    if (!(d >= lo)) return lo; // also catches NAN
+    if (d > hi) return hi;
+    return (uint16_t)lrint(d);
+}
+
 static void reboot_task(void *arg)
 {
     (void)arg;
-    vTaskDelay(pdMS_TO_TICKS(700)); // deja salir la respuesta HTTP
+    vTaskDelay(pdMS_TO_TICKS(700)); // let the HTTP response go out
     esp_restart();
 }
 
 static esp_err_t h_settings_post(httpd_req_t *req)
 {
-    if (req->content_len == 0 || req->content_len > 2048) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "cuerpo invalido");
+    // The full form (ten alarm rules included) is about 2 KB; restore files
+    // are similar. 4 KB leaves room without inviting abuse.
+    if (req->content_len == 0 || req->content_len > 4096) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid body");
         return ESP_FAIL;
     }
     char *body = malloc(req->content_len + 1);
@@ -409,11 +671,22 @@ static esp_err_t h_settings_post(httpd_req_t *req)
     cJSON *root = cJSON_Parse(body);
     free(body);
     if (!root) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "JSON invalido");
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid JSON");
         return ESP_FAIL;
     }
 
-    settings_t *c = settings_get();
+    // Parse into a copy and publish it only after validation. The sensor task
+    // reads the alarm rules every second and must not see a rule that is
+    // half-written or not yet validated (for example re-arm above alert,
+    // which would trigger and clear in the same second).
+    settings_t *const live = settings_get();
+    settings_t *c = malloc(sizeof(*c));
+    if (!c) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+        return ESP_FAIL;
+    }
+    *c = *live;
     copy_str(root, "wifi_ssid", c->wifi_ssid, sizeof(c->wifi_ssid), false);
     copy_str(root, "wifi_pass", c->wifi_pass, sizeof(c->wifi_pass), true);
     copy_str(root, "mqtt_uri", c->mqtt_uri, sizeof(c->mqtt_uri), false);
@@ -424,53 +697,89 @@ static esp_err_t h_settings_post(httpd_req_t *req)
     copy_str(root, "lang", c->lang, sizeof(c->lang), true);
     copy_str(root, "tz", c->tz, sizeof(c->tz), true);
     copy_str(root, "ntp", c->ntp, sizeof(c->ntp), true);
+    copy_str(root, "tapo_host", c->tapo_host, sizeof(c->tapo_host), false);
+    copy_str(root, "tapo_user", c->tapo_user, sizeof(c->tapo_user), false);
+    copy_str(root, "tapo_pass", c->tapo_pass, sizeof(c->tapo_pass), true);
 
     double d;
     if (get_num(root, "brightness", &d))       c->brightness = (uint8_t)(d < 1 ? 1 : (d > 255 ? 255 : d));
     if (get_num(root, "night_brightness", &d)) c->night_brightness = (uint8_t)(d < 0 ? 0 : (d > 255 ? 255 : d));
-    if (get_num(root, "screen_timeout_s", &d)) c->screen_timeout_s = (uint16_t)(d < 0 ? 0 : d);
-    if (get_num(root, "page_dwell_s", &d))     c->page_dwell_s = (uint16_t)(d < 0 ? 0 : d);
+    if (get_num(root, "screen_timeout_s", &d)) c->screen_timeout_s = num_u16(d, 0, UINT16_MAX);
+    if (get_num(root, "page_dwell_s", &d))     c->page_dwell_s = num_u16(d, 0, UINT16_MAX);
     if (get_num(root, "chart_span_min", &d))   c->chart_span_min = (uint16_t)(d < 5 ? 5 : (d > 1440 ? 1440 : d));
     if (get_num(root, "pages_mask", &d))       c->pages_mask = (uint8_t)(d < 1 ? 1 : (d > 63 ? 63 : d));
-    if (get_num(root, "temp_offset", &d))      c->temp_offset_dc = (int16_t)lrint(d * 10.0);
+    if (get_num(root, "temp_offset", &d))      c->temp_offset_dc = (int16_t)lrint((d < -50 ? -50 : (d > 50 ? 50 : d)) * 10.0);
     if (get_num(root, "altitude_m", &d))       c->altitude_m = (uint16_t)(d < 0 ? 0 : (d > 3000 ? 3000 : d));
     if (get_num(root, "co2_asc", &d))          c->co2_asc = (d != 0);
-    if (get_num(root, "alarm_enabled", &d))    c->alarm_enabled = (d != 0);
-    if (get_num(root, "alarm_co2_ppm", &d))    c->alarm_co2_ppm = (uint16_t)(d < 400 ? 400 : (d > 5000 ? 5000 : d));
-    if (get_num(root, "alarm_clear_ppm", &d))  c->alarm_clear_ppm = (uint16_t)(d < 400 ? 400 : (d > 5000 ? 5000 : d));
     if (get_num(root, "alarm_volume", &d))     c->alarm_volume = (uint8_t)(d < 0 ? 0 : (d > 100 ? 100 : d));
     if (get_num(root, "noise_offset_db", &d)) c->noise_offset_db = (int16_t)(d < 0 ? 0 : (d > 200 ? 200 : d));
+
+    // Alarm rules. The upstream CO2 keys are still accepted (a backup made
+    // with upstream firmware), and the rule_co2_* keys win if both appear.
+    if (get_num(root, "alarm_enabled", &d))   c->alarm_rule[AIR_CO2].enabled = (d != 0);
+    if (get_num(root, "alarm_co2_ppm", &d))   c->alarm_rule[AIR_CO2].on = (float)d;
+    if (get_num(root, "alarm_clear_ppm", &d)) c->alarm_rule[AIR_CO2].off = (float)d;
+    for (int i = 0; i < AIR_METRIC_COUNT; i++) {
+        const char *k = air_metric_key((air_metric_t)i);
+        alarm_rule_t *r = &c->alarm_rule[i];
+        char key[32];
+        snprintf(key, sizeof(key), "rule_%s_en", k);
+        if (get_num(root, key, &d)) r->enabled = (d != 0);
+        snprintf(key, sizeof(key), "rule_%s_on", k);
+        if (get_num(root, key, &d)) r->on = (float)d;
+        snprintf(key, sizeof(key), "rule_%s_off", k);
+        if (get_num(root, key, &d)) r->off = (float)d;
+    }
+    if (get_num(root, "alarm_voc_rise_en", &d))  c->alarm_voc_rise_enabled = (d != 0);
+    if (get_num(root, "alarm_voc_rise", &d))     c->alarm_voc_rise = num_u16(d, 1, ALARM_VOC_RISE_MAX);
+    if (get_num(root, "alarm_voc_rise_min", &d)) c->alarm_voc_rise_min = (uint8_t)num_u16(d, 1, ALARM_VOC_RISE_MIN_MAX);
+    if (get_num(root, "alarm_beep_on_ms", &d))   c->alarm_beep_on_ms = num_u16(d, ALARM_BEEP_MS_MIN, ALARM_BEEP_MS_MAX);
+    if (get_num(root, "alarm_beep_off_ms", &d))  c->alarm_beep_off_ms = num_u16(d, ALARM_BEEP_MS_MIN, ALARM_BEEP_MS_MAX);
+    if (get_num(root, "alarm_beep_hz", &d))      c->alarm_beep_hz = num_u16(d, ALARM_BEEP_HZ_MIN, ALARM_BEEP_HZ_MAX);
+    if (get_num(root, "alarm_ring_s", &d))       c->alarm_ring_s = num_u16(d, ALARM_RING_S_MIN, ALARM_RING_S_MAX);
+    if (get_num(root, "alarm_snooze_min", &d))   c->alarm_snooze_min = num_u16(d, 1, ALARM_SNOOZE_MAX_MIN);
     cJSON_Delete(root);
 
-    // La histeresis solo existe si el umbral de callar queda POR DEBAJO del de
-    // avisar. Igualados o al reves, el aviso se dispararia y se cancelaria en
-    // la misma muestra: mejor corregirlo aqui que dejar el aparato pitando.
-    if (c->alarm_clear_ppm >= c->alarm_co2_ppm) {
-        c->alarm_clear_ppm = (c->alarm_co2_ppm > 500) ? c->alarm_co2_ppm - 200 : 400;
-        ESP_LOGW(TAG, "umbral de rearme por encima del de aviso: bajado a %u ppm",
-                 c->alarm_clear_ppm);
+    // Hysteresis only exists if the re-arm level is BELOW the alert level.
+    // Equal or reversed, the alert would trigger and cancel in the same
+    // sample: better to correct it here than leave the device beeping.
+    for (int i = 0; i < AIR_METRIC_COUNT; i++) {
+        if (alarm_rule_sanitize((air_metric_t)i, &c->alarm_rule[i])) {
+            ESP_LOGW(TAG, "%s alarm thresholds adjusted to %.1f / %.1f",
+                     air_metric_label((air_metric_t)i),
+                     c->alarm_rule[i].on, c->alarm_rule[i].off);
+        }
     }
 
-    display_set_brightness(c->brightness); // esto si se nota al instante
-    sound_set_volume(c->alarm_volume);     // para que el boton de prueba use el nuevo
+    // The form never sets last_fan_clean, but the sensor task may have
+    // stored a new one (weekly fan clean) since the copy was taken: keep it.
+    c->last_fan_clean = live->last_fan_clean;
+    *live = *c;
+    free(c);
+    c = live;
+
+    display_set_brightness(c->brightness); // this one is noticeable instantly
+    sound_set_volume(c->alarm_volume);     // so the test button uses the new one
+    sound_ring_config(c->alarm_beep_on_ms, c->alarm_beep_off_ms,
+                      c->alarm_beep_hz, c->alarm_ring_s);
 
     esp_err_t err = settings_save();
     if (err != ESP_OK) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no se pudo guardar");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "could not save");
         return ESP_FAIL;
     }
     httpd_resp_sendstr(req, "ok");
-    // Reiniciar es la forma honesta de aplicar red, MQTT, paginas y ajustes
-    // del sensor de una vez, sin medio estado a medias.
+    // Restarting is the honest way to apply network, MQTT, pages and sensor
+    // settings all at once, with no half-applied state.
     xTaskCreate(reboot_task, "reboot", 2048, NULL, 5, NULL);
     return ESP_OK;
 }
 
-// ----------------------------------------------------------- mantenimiento
-// Copia de seguridad de los ajustes. Por defecto SIN contrasenas: este panel
-// no tiene clave, y cualquiera en la red podria descargarse la del WiFi. Con
-// ?secrets=1 se incluyen, que es lo unico que permite restaurar de un tiron
-// tras un borrado total, pero eso lo pide el usuario a sabiendas.
+// ----------------------------------------------------------- maintenance
+// Settings backup. By default WITHOUT passwords: this panel has no login, and
+// anyone on the network could download the WiFi one. With ?secrets=1 they are
+// included, which is the only way to restore in one go after a full wipe, but
+// that is something the user asks for knowingly.
 static esp_err_t h_backup(httpd_req_t *req)
 {
     bool con_secretos = false;
@@ -483,113 +792,284 @@ static esp_err_t h_backup(httpd_req_t *req)
     }
 
     const settings_t *c = settings_get();
-    char json[900];
-    int n = snprintf(json, sizeof(json),
+    char *json = malloc(SETTINGS_JSON_MAX);
+    if (!json) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+        return ESP_FAIL;
+    }
+    int n = 0;
+    jappend(json, SETTINGS_JSON_MAX, &n,
         "{\"wifi_ssid\":\"%s\",\"mqtt_uri\":\"%s\",\"mqtt_user\":\"%s\","
         "\"mqtt_prefix\":\"%s\",\"device_name\":\"%s\",\"lang\":\"%s\","
         "\"tz\":\"%s\",\"ntp\":\"%s\",\"brightness\":%u,"
-        "\"night_brightness\":%u,\"screen_timeout_s\":%u,\"chart_span_min\":%u,"
-        "\"pages_mask\":%u,\"temp_offset\":%.1f,\"altitude_m\":%u,"
-        "\"co2_asc\":%d,\"alarm_enabled\":%d,\"alarm_co2_ppm\":%u,"
-        "\"alarm_clear_ppm\":%u,\"alarm_volume\":%u",
+        "\"night_brightness\":%u,\"screen_timeout_s\":%u,\"page_dwell_s\":%u,"
+        "\"chart_span_min\":%u,\"pages_mask\":%u,\"temp_offset\":%.1f,"
+        "\"altitude_m\":%u,\"co2_asc\":%d,\"noise_offset_db\":%d,"
+        "\"tapo_host\":\"%s\",\"tapo_user\":\"%s\",",
         c->wifi_ssid, c->mqtt_uri, c->mqtt_user, c->mqtt_prefix, c->device_name,
         c->lang, c->tz, c->ntp, c->brightness, c->night_brightness,
-        c->screen_timeout_s, c->chart_span_min, c->pages_mask,
-        c->temp_offset_dc / 10.0, c->altitude_m, c->co2_asc,
-        c->alarm_enabled, c->alarm_co2_ppm, c->alarm_clear_ppm, c->alarm_volume);
+        c->screen_timeout_s, c->page_dwell_s, c->chart_span_min, c->pages_mask,
+        c->temp_offset_dc / 10.0, c->altitude_m, c->co2_asc ? 1 : 0,
+        c->noise_offset_db, c->tapo_host, c->tapo_user);
+    json_alarm(json, SETTINGS_JSON_MAX, &n, c);
 
     if (con_secretos) {
-        n += snprintf(json + n, sizeof(json) - n,
-                      ",\"wifi_pass\":\"%s\",\"mqtt_pass\":\"%s\"",
-                      c->wifi_pass, c->mqtt_pass);
+        jappend(json, SETTINGS_JSON_MAX, &n,
+                ",\"wifi_pass\":\"%s\",\"mqtt_pass\":\"%s\",\"tapo_pass\":\"%s\"",
+                c->wifi_pass, c->mqtt_pass, c->tapo_pass);
     }
-    n += snprintf(json + n, sizeof(json) - n, "}");
+    jappend(json, SETTINGS_JSON_MAX, &n, "}");
+    if (n >= SETTINGS_JSON_MAX - 1) {
+        ESP_LOGE(TAG, "backup JSON truncated");
+        free(json);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "backup too large");
+        return ESP_FAIL;
+    }
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Content-Disposition",
                        "attachment; filename=\"monitor-sen66.json\"");
     httpd_resp_send(req, json, n);
+    free(json);
     return ESP_OK;
 }
 
-// Prueba del altavoz: sin esto no hay forma de saber si el audio funciona
-// sin esperar a que el CO2 pase del umbral.
+// History as CSV: one row per minute with data, oldest first. Used by the
+// chart in the panel and by the "Download CSV" button (?download=1).
+// ?span=minutes, 5..1440, default 180. Streamed in chunks so the whole file
+// never has to sit in RAM; the series themselves go to PSRAM when available.
+static esp_err_t h_history(httpd_req_t *req)
+{
+    const air_history_t *h = s_get_history ? s_get_history() : NULL;
+    if (!h) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "history not available");
+        return ESP_FAIL;
+    }
+
+    int span_min = 180;
+    bool download = false;
+    char q[48];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        char v[8];
+        if (httpd_query_key_value(q, "span", v, sizeof(v)) == ESP_OK) span_min = atoi(v);
+        if (httpd_query_key_value(q, "download", v, sizeof(v)) == ESP_OK) download = (v[0] == '1');
+    }
+    if (span_min < 5) span_min = 5;
+    if (span_min > 1440) span_min = 1440;
+
+    const uint32_t slot_s = h->slot_seconds ? h->slot_seconds : 60;
+    int pts = (int)((uint32_t)span_min * 60 / slot_s);
+    if (pts < 1) pts = 1;
+    if (pts > AIR_HIST_SLOTS) pts = AIR_HIST_SLOTS;
+    const int64_t last_slot = h->cur_slot;
+
+    const size_t bytes = sizeof(float) * (size_t)pts * AIR_METRIC_COUNT;
+    float *buf = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (!buf) buf = malloc(bytes);
+    if (!buf) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+        return ESP_FAIL;
+    }
+    for (int m = 0; m < AIR_METRIC_COUNT; m++) {
+        air_history_series(h, (air_metric_t)m, (uint32_t)pts * slot_s, buf + (size_t)m * pts, pts);
+    }
+
+    httpd_resp_set_type(req, "text/csv");
+    if (download) {
+        httpd_resp_set_hdr(req, "Content-Disposition",
+                           "attachment; filename=\"monitor-sen66-history.csv\"");
+    }
+
+    char chunk[1024];
+    int n = snprintf(chunk, sizeof(chunk), "time,epoch");
+    for (int m = 0; m < AIR_METRIC_COUNT; m++) {
+        n += snprintf(chunk + n, sizeof(chunk) - n, ",%s", air_metric_key((air_metric_t)m));
+    }
+    n += snprintf(chunk + n, sizeof(chunk) - n, "\n");
+
+    esp_err_t err = ESP_OK;
+    for (int i = 0; i < pts && last_slot >= 0 && err == ESP_OK; i++) {
+        bool any = false;
+        for (int m = 0; m < AIR_METRIC_COUNT; m++) {
+            if (!isnan(buf[(size_t)m * pts + i])) { any = true; break; }
+        }
+        if (!any) continue;
+
+        const time_t t = (time_t)((last_slot - (pts - 1 - i)) * (int64_t)slot_s);
+        struct tm tmv;
+        localtime_r(&t, &tmv);
+        char ts[24];
+        strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M", &tmv);
+        char row[200];
+        int rn = snprintf(row, sizeof(row), "%s,%lld", ts, (long long)t);
+        for (int m = 0; m < AIR_METRIC_COUNT; m++) {
+            const float v = buf[(size_t)m * pts + i];
+            if (isnan(v)) rn += snprintf(row + rn, sizeof(row) - rn, ",");
+            else rn += snprintf(row + rn, sizeof(row) - rn, ",%.*f",
+                                air_metric_decimals((air_metric_t)m), v);
+        }
+        rn += snprintf(row + rn, sizeof(row) - rn, "\n");
+
+        if (n + rn >= (int)sizeof(chunk)) {
+            err = httpd_resp_send_chunk(req, chunk, n);
+            n = 0;
+        }
+        memcpy(chunk + n, row, rn);
+        n += rn;
+    }
+    if (err == ESP_OK && n) err = httpd_resp_send_chunk(req, chunk, n);
+    if (err == ESP_OK) err = httpd_resp_send_chunk(req, NULL, 0);
+    free(buf);
+    return err;
+}
+
+// Speaker test: without this there is no way to know whether audio works
+// without waiting for an alarm to trigger.
 static esp_err_t h_beep(httpd_req_t *req)
 {
     if (!sound_available()) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "sin audio");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no audio");
         return ESP_FAIL;
+    }
+    // ?alarm=1 plays the real repeating alarm, to hear it and test silencing.
+    char q[16], v[4];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+        httpd_query_key_value(q, "alarm", v, sizeof(v)) == ESP_OK && v[0] == '1') {
+        if (sound_snooze_left_s()) {
+            httpd_resp_sendstr(req, "alerts are snoozed: cancel the snooze to test the alarm");
+            return ESP_OK;
+        }
+        sound_ring_start();
+        httpd_resp_sendstr(req, "alarm ringing (silence it here or by touching the screen)");
+        return ESP_OK;
     }
     sound_play(SOUND_TEST);
     httpd_resp_sendstr(req, "ok");
     return ESP_OK;
 }
 
-static esp_err_t h_fanclean(httpd_req_t *req)
+// Silence the alarm that is ringing now. It does not snooze: the next alarm
+// still rings.
+static esp_err_t h_silence(httpd_req_t *req)
 {
-    // Antes se mandaba el comando directo al sensor EN MEDICION, donde el
-    // datasheet dice que no se ejecuta: el boton no hacia nada. Ahora se
-    // encola y sensor_task para, limpia y rearranca.
-    if (!s_fanclean || !s_fanclean()) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
-                            "ahora no se puede: el sensor no esta listo o ya hay una limpieza o recalibracion en curso");
-        return ESP_FAIL;
-    }
-    return httpd_resp_sendstr(req, "limpiando (unos 12 s sin lecturas)");
+    sound_ring_stop();
+    return httpd_resp_sendstr(req, "alarm silenced");
 }
 
-// Recalibracion forzada de CO2. Aqui solo se valida y se encola: el comando
-// exige la medicion parada, y pararla desde este hilo chocaria con la lectura
-// que hace la tarea del sensor cada segundo.
+// Snooze every alert for ?min=N minutes (default: the alarm_snooze_min setting);
+// min=0 cancels the snooze.
+static esp_err_t h_snooze(httpd_req_t *req)
+{
+    int minutes = settings_get()->alarm_snooze_min;
+    char q[24], v[8];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+        httpd_query_key_value(q, "min", v, sizeof(v)) == ESP_OK) {
+        minutes = atoi(v);
+    }
+    if (minutes < 0) minutes = 0;
+    if (minutes > ALARM_SNOOZE_MAX_MIN) minutes = ALARM_SNOOZE_MAX_MIN;
+    sound_snooze((uint32_t)minutes);
+    char msg[48];
+    if (minutes) snprintf(msg, sizeof(msg), "alerts snoozed for %d min", minutes);
+    else snprintf(msg, sizeof(msg), "snooze cancelled");
+    return httpd_resp_sendstr(req, msg);
+}
+
+// Fan smart plug: ?do=on|off|status. Blocks this server task while it talks
+// to the plug (tapo.h), which is fine for a panel used by one person.
+static esp_err_t h_tapo(httpd_req_t *req)
+{
+    tapo_action_t a = TAPO_STATUS;
+    char q[24], v[8];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+        httpd_query_key_value(q, "do", v, sizeof(v)) == ESP_OK) {
+        if (strcmp(v, "on") == 0) a = TAPO_ON;
+        else if (strcmp(v, "off") == 0) a = TAPO_OFF;
+    }
+    tapo_result_t r;
+    tapo_run(a, &r);
+    // msg is ASCII from tapo.c with no quotes or backslashes, but escape
+    // anyway so a future message cannot break the JSON.
+    char msg[2 * sizeof(r.msg)];
+    size_t j = 0;
+    for (size_t i = 0; r.msg[i] && j + 2 < sizeof(msg); i++) {
+        if (r.msg[i] == '"' || r.msg[i] == '\\') msg[j++] = '\\';
+        msg[j++] = r.msg[i];
+    }
+    msg[j] = '\0';
+    char json[384]; // fits the longest escaped msg
+    int n = snprintf(json, sizeof(json), "{\"ok\":%s,\"on\":%s,\"msg\":\"%s\"}",
+                     r.ok ? "true" : "false", r.on ? "true" : "false", msg);
+    if (n < 0 || n >= (int)sizeof(json)) n = snprintf(json, sizeof(json), "{\"ok\":false,\"on\":false,\"msg\":\"reply too long\"}");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, json, n);
+}
+
+static esp_err_t h_fanclean(httpd_req_t *req)
+{
+    // The command used to be sent straight to the sensor WHILE MEASURING,
+    // where the datasheet says it is not executed: the button did nothing. Now
+    // it is queued and sensor_task stops, cleans and restarts.
+    if (!s_fanclean || !s_fanclean()) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                            "not possible right now: the sensor is not ready or a clean or recalibration is already running");
+        return ESP_FAIL;
+    }
+    return httpd_resp_sendstr(req, "cleaning (about 12 s without readings)");
+}
+
+// Forced CO2 recalibration. Here it is only validated and queued: the command
+// requires measurement stopped, and stopping it from this thread would clash
+// with the reading the sensor task does every second.
 static esp_err_t h_co2recal(httpd_req_t *req)
 {
     char q[48], v[8];
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK ||
         httpd_query_key_value(q, "ppm", v, sizeof(v)) != ESP_OK) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "falta ppm");
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing ppm");
         return ESP_FAIL;
     }
     const int ppm = atoi(v);
     if (ppm < 400 || ppm > 2000) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
-                            "la referencia tiene que estar entre 400 y 2000 ppm");
+                            "the reference must be between 400 and 2000 ppm");
         return ESP_FAIL;
     }
     if (!s_recal_request || !s_recal_request((uint16_t)ppm)) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
-                            "ahora no se puede: el sensor no esta midiendo o ya hay una en curso");
+                            "not possible right now: the sensor is not measuring or one is already running");
         return ESP_FAIL;
     }
-    return httpd_resp_sendstr(req, "recalibrando, tarda unos segundos...");
+    return httpd_resp_sendstr(req, "recalibrating, takes a few seconds...");
 }
 
-// Diagnostico: parar o arrancar la medicion del sensor. Parado el ventilador
-// se detiene, que es lo que permite medir cuanto ruido mete. No se mide nada
-// mientras tanto.
+// Diagnostics: stop or start the sensor's measurement. Stopped, the fan stops,
+// which is what allows measuring how much noise it adds. Nothing is measured
+// meanwhile.
 static esp_err_t h_fan(httpd_req_t *req)
 {
     char q[32], v[8];
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK ||
         httpd_query_key_value(q, "on", v, sizeof(v)) != ESP_OK) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "falta on=0|1");
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing on=0|1");
         return ESP_FAIL;
     }
     if (!s_fan || !s_fan(v[0] == '1')) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "el sensor no esta disponible");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "the sensor is not available");
         return ESP_FAIL;
     }
-    return httpd_resp_sendstr(req, v[0] == '1' ? "midiendo" : "parado (no se mide nada)");
+    return httpd_resp_sendstr(req, v[0] == '1' ? "measuring" : "stopped (nothing is measured)");
 }
 
-// Brillo en vivo mientras se arrastra el deslizador. NO guarda: lo guardado
-// sigue siendo lo que haya en NVS hasta que se pulse Guardar. Sin esto el
-// deslizador es a ciegas y hay que reiniciar para ver el resultado.
+// Live brightness while the slider is dragged. Does NOT save: the saved value
+// remains whatever is in NVS until Save is pressed. Without this the slider is
+// blind and you have to restart to see the result.
 static esp_err_t h_brightness(httpd_req_t *req)
 {
     char q[24], v[8];
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK ||
         httpd_query_key_value(q, "v", v, sizeof(v)) != ESP_OK) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "falta v");
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing v");
         return ESP_FAIL;
     }
     int b = atoi(v);
@@ -611,10 +1091,10 @@ static esp_err_t h_ota(httpd_req_t *req)
 {
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
     if (!part) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "sin particion OTA");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no OTA partition");
         return ESP_FAIL;
     }
-    ESP_LOGI(TAG, "OTA a '%s', %d bytes", part->label, req->content_len);
+    ESP_LOGI(TAG, "OTA to '%s', %u bytes", part->label, (unsigned)req->content_len);
 
     esp_ota_handle_t ota;
     if (esp_ota_begin(part, req->content_len, &ota) != ESP_OK) {
@@ -629,7 +1109,7 @@ static esp_err_t h_ota(httpd_req_t *req)
         if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
         if (r <= 0) {
             esp_ota_abort(ota);
-            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "subida cortada");
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "upload interrupted");
             return ESP_FAIL;
         }
         if (esp_ota_write(ota, buf, r) != ESP_OK) {
@@ -641,7 +1121,7 @@ static esp_err_t h_ota(httpd_req_t *req)
     }
 
     if (esp_ota_end(ota) != ESP_OK || esp_ota_set_boot_partition(part) != ESP_OK) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "imagen no valida");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "invalid image");
         return ESP_FAIL;
     }
     httpd_resp_sendstr(req, "ok");
@@ -649,14 +1129,14 @@ static esp_err_t h_ota(httpd_req_t *req)
     return ESP_OK;
 }
 
-// -------------------------------------------------------------------- inicio
+// -------------------------------------------------------------------- start
 esp_err_t webcfg_start(webcfg_sample_fn get_sample)
 {
     s_get_sample = get_sample;
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.stack_size = 8192;          // el OTA y cJSON necesitan holgura
-    cfg.max_uri_handlers = 16;
+    cfg.stack_size = 8192;          // OTA and cJSON need headroom
+    cfg.max_uri_handlers = 20;     // 16 routes in use; headroom for more
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 10;
     cfg.send_wait_timeout = 10;
@@ -673,17 +1153,21 @@ esp_err_t webcfg_start(webcfg_sample_fn get_sample)
         {.uri = "/api/fan",       .method = HTTP_POST, .handler = h_fan},
         {.uri = "/api/brightness",.method = HTTP_POST, .handler = h_brightness},
         {.uri = "/api/backup",    .method = HTTP_GET,  .handler = h_backup},
+        {.uri = "/api/history",   .method = HTTP_GET,  .handler = h_history},
+        {.uri = "/api/silence",   .method = HTTP_POST, .handler = h_silence},
+        {.uri = "/api/snooze",    .method = HTTP_POST, .handler = h_snooze},
+        {.uri = "/api/tapo",      .method = HTTP_POST, .handler = h_tapo},
         {.uri = "/api/reboot",    .method = HTTP_POST, .handler = h_reboot},
         {.uri = "/api/ota",       .method = HTTP_POST, .handler = h_ota},
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
         ESP_RETURN_ON_ERROR(httpd_register_uri_handler(s_server, &routes[i]),
-                            TAG, "ruta %s", routes[i].uri);
+                            TAG, "route %s", routes[i].uri);
     }
-    // Sin IP todavia: arrancamos antes de que el DHCP conteste. Decir una
-    // direccion concreta aqui seria mentir (lo hacia: cantaba 192.168.4.1
-    // incluso conectado a la red de casa). La IP real la canta net.c en
-    // cuanto llega el GOT_IP; en el portal es siempre 192.168.4.1.
-    ESP_LOGI(TAG, "servidor web escuchando en el puerto %d", cfg.server_port);
+    // No IP yet: we start before DHCP answers. Stating a specific address here
+    // would be a lie (it did: it announced 192.168.4.1 even when connected to
+    // the home network). net.c announces the real IP as soon as GOT_IP
+    // arrives; in the portal it is always 192.168.4.1.
+    ESP_LOGI(TAG, "web server listening on port %d", cfg.server_port);
     return ESP_OK;
 }

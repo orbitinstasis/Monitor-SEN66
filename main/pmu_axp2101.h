@@ -1,11 +1,11 @@
-// Mini-driver del PMU AXP2101 (I2C 0x34) para leer el estado de la bateria.
+// Mini-driver for the AXP2101 PMU (I2C 0x34) to read the battery state.
 //
-// Solo lectura: la placa arranca con los raíles ya configurados por el
-// firmware de fabrica y tocarlos desde aqui es la via rapida a una pantalla
-// negra (BLDO1 alimenta el AMOLED).
+// Read only: the board boots with the rails already configured by the factory
+// firmware, and touching them from here is the fast track to a black screen
+// (BLDO1 powers the AMOLED).
 //
-// Registros verificados contra XPowersLib, que es lo que usa el ejemplo
-// oficial de Waveshare para esta placa.
+// Registers verified against XPowersLib, which is what Waveshare's official
+// example for this board uses.
 #pragma once
 
 #include <stdbool.h>
@@ -15,28 +15,28 @@
 #include "esp_err.h"
 
 typedef struct {
-    bool present;       // hay bateria conectada
-    bool charging;      // esta cargando ahora mismo
-    bool vbus;          // hay alimentacion externa por USB
-    int8_t percent;     // 0..100, -1 si no se sabe
-    uint16_t millivolts;// tension de la celda
+    bool present;       // a battery is connected
+    bool charging;      // it is charging right now
+    bool vbus;          // there is external USB power
+    int8_t percent;     // 0..100, -1 if unknown
+    uint16_t millivolts;// cell voltage
 } pmu_status_t;
 
 esp_err_t pmu_init(i2c_master_bus_handle_t bus);
 
-// Lecturas cacheadas ~2 s: consultarlo por I2C en cada frame provoca
-// parpadeos de brillo (lección de CapsuleRadar).
+// Readings cached ~2 s: querying it over I2C every frame causes brightness
+// flicker (lesson from CapsuleRadar).
 esp_err_t pmu_read(pmu_status_t *out);
 bool pmu_available(void);
 
-// Diagnostico de carga: limite de corriente de entrada desde el USB y
-// corriente de carga de la bateria, en mA. Si la bateria carga despacio, lo
-// primero es mirar si alguno de los dos esta bajo.
+// Charging diagnostics: USB input current limit and battery charge current, in
+// mA. If the battery charges slowly, the first thing to check is whether
+// either of them is low.
 esp_err_t pmu_charge_limits(uint16_t *input_ma, uint16_t *charge_ma);
 
-// Corriente de carga de la bateria. El AXP2101 arranca con 200 mA de fabrica,
-// que con una celda de 1000 mAh son casi 5 horas para llenarla. Solo admite
-// los escalones de su tabla; se redondea hacia abajo al mas cercano.
+// Battery charge current. The AXP2101 starts at 200 mA from the factory, which
+// with a 1000 mAh cell is almost 5 hours to fill it. It only accepts the steps
+// in its table; the value is rounded down to the nearest one.
 //
-// Regla: no pasar de 0,5C. Con 1000 mAh eso son 500 mA.
+// Rule: do not exceed 0.5C. With 1000 mAh that is 500 mA.
 esp_err_t pmu_set_charge_current(uint16_t ma);

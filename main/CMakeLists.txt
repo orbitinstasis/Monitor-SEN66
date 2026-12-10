@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "app_main.c"
         "air.c"
+        "alarm.c"
         "display.c"
         "ha_mqtt.c"
         "history.c"
@@ -18,6 +19,8 @@ idf_component_register(
         "sound.c"
         "rtc_pcf85063.c"
         "sen66.c"
+        "tapo.c"
+        "tapo_klap.c"
         "settings.c"
         "ui.c"
         "webcfg.c"
@@ -35,8 +38,11 @@ idf_component_register(
         mqtt
         json
         nvs_flash
+        esp_http_client
+        mbedtls
+        esp_pm
 )
 
-# LVGL genera/espera el include condicional estandar; en ESP-IDF el header es
-# "lvgl.h" a secas.
+# LVGL generates/expects the standard conditional include; in ESP-IDF the
+# header is plain "lvgl.h".
 target_compile_definitions(${COMPONENT_LIB} PRIVATE LV_LVGL_H_INCLUDE_SIMPLE)

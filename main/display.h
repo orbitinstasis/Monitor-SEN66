@@ -4,14 +4,15 @@
 #include "esp_err.h"
 #include "lvgl.h"
 
-// Levanta el AMOLED CO5300 (QSPI), el tactil CST9217 y el port de LVGL.
+// Brings up the CO5300 AMOLED (QSPI), the CST9217 touch panel and the LVGL
+// port.
 esp_err_t display_init(void);
 
 lv_display_t *display_get(void);
 
-// Bus I2C de a bordo (compartido con RTC/IMU/PMU). El SEN66 NO va aqui.
+// On-board I2C bus (shared with RTC/IMU/PMU). The SEN66 does NOT go here.
 i2c_master_bus_handle_t display_i2c_bus(void);
 
-// Brillo 0..255 por comando de panel 0x51 (esta placa no tiene PWM de
-// retroiluminacion). 0 apaga del todo.
+// Brightness 0..255 via panel command 0x51 (this board has no backlight PWM).
+// 0 turns it off completely.
 void display_set_brightness(uint8_t level);

@@ -5,8 +5,8 @@
 static const char *TAG = "pcf85063";
 
 #define PCF85063_ADDR       0x51
-#define PCF85063_REG_TIME   0x04 // segundos, minutos, horas, día, día-semana, mes, año
-#define PCF85063_OS_FLAG    0x80 // bit 7 de segundos: oscilador parado
+#define PCF85063_REG_TIME   0x04 // seconds, minutes, hours, day, weekday, month, year
+#define PCF85063_OS_FLAG    0x80 // bit 7 of seconds: oscillator stopped
 
 static i2c_master_dev_handle_t s_dev;
 
@@ -25,12 +25,12 @@ esp_err_t rtc_pcf85063_init(i2c_master_bus_handle_t bus)
 
 esp_err_t rtc_pcf85063_get(struct tm *out)
 {
-    ESP_RETURN_ON_FALSE(s_dev, ESP_ERR_INVALID_STATE, TAG, "sin init");
+    ESP_RETURN_ON_FALSE(s_dev, ESP_ERR_INVALID_STATE, TAG, "not initialised");
 
     const uint8_t reg = PCF85063_REG_TIME;
     uint8_t b[7];
     ESP_RETURN_ON_ERROR(i2c_master_transmit_receive(s_dev, &reg, 1, b, sizeof(b), 100),
-                        TAG, "lectura");
+                        TAG, "read");
 
     *out = (struct tm){
         .tm_sec = bcd2dec(b[0] & 0x7f),
@@ -39,7 +39,7 @@ esp_err_t rtc_pcf85063_get(struct tm *out)
         .tm_mday = bcd2dec(b[3] & 0x3f),
         .tm_wday = b[4] & 0x07,
         .tm_mon = bcd2dec(b[5] & 0x1f) - 1,
-        .tm_year = 100 + bcd2dec(b[6]), // el RTC cuenta desde 2000
+        .tm_year = 100 + bcd2dec(b[6]), // the RTC counts from 2000
         .tm_isdst = -1,
     };
 
@@ -49,11 +49,11 @@ esp_err_t rtc_pcf85063_get(struct tm *out)
 
 esp_err_t rtc_pcf85063_set(const struct tm *t)
 {
-    ESP_RETURN_ON_FALSE(s_dev, ESP_ERR_INVALID_STATE, TAG, "sin init");
+    ESP_RETURN_ON_FALSE(s_dev, ESP_ERR_INVALID_STATE, TAG, "not initialised");
 
     const uint8_t buf[8] = {
         PCF85063_REG_TIME,
-        dec2bcd((uint8_t)t->tm_sec), // bit7 = 0: limpia el flag OS
+        dec2bcd((uint8_t)t->tm_sec), // bit7 = 0: clears the OS flag
         dec2bcd((uint8_t)t->tm_min),
         dec2bcd((uint8_t)t->tm_hour),
         dec2bcd((uint8_t)t->tm_mday),

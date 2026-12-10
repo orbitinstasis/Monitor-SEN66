@@ -18,7 +18,7 @@ static const char *TAG = "sen66";
 
 #define SEN66_ADDR 0x6B
 
-// Comandos (ver cabecera para la fuente)
+// Commands (see the header for the source)
 #define CMD_START_MEASUREMENT   0x0021
 #define CMD_STOP_MEASUREMENT    0x0104
 #define CMD_GET_DATA_READY      0x0202
@@ -35,7 +35,7 @@ static const char *TAG = "sen66";
 #define CMD_READ_STATUS         0xD206
 #define CMD_DEVICE_RESET        0xD304
 
-// Valores "desconocido" que devuelve el sensor mientras calienta
+// "Unknown" values the sensor returns while warming up
 #define UNKNOWN_U16 0xFFFF
 #define UNKNOWN_I16 0x7FFF
 
@@ -44,21 +44,21 @@ static i2c_master_dev_handle_t s_dev;
 static int s_sda = -1, s_scl = -1;
 static bool s_present;
 
-// El protocolo del SEN66 es escribir-esperar-leer, y el candado del driver
-// I2C solo cubre cada paso suelto. Con la tarea del sensor sondeando cada
-// 500 ms y el servidor web pidiendo el estado, una se colaba entre el write y
-// el read de la otra y las respuestas se cruzaban: /api/state llegaba a decir
-// "sin respuesta" con lecturas de hace un segundo al lado.
+// The SEN66 protocol is write-wait-read, and the I2C driver's lock only covers
+// each individual step. With the sensor task polling every 500 ms and the web
+// server asking for the status, one would slip in between the other's write
+// and read and the responses got crossed: /api/state would say "no response"
+// with readings from a second ago right next to it.
 static SemaphoreHandle_t s_mutex;
 
 #define SEN66_LOCK()   do { if (s_mutex) xSemaphoreTake(s_mutex, portMAX_DELAY); } while (0)
 #define SEN66_UNLOCK() do { if (s_mutex) xSemaphoreGive(s_mutex); } while (0)
 
-// Envuelve una llamada que use el bus para que sea atomica frente a otras tareas.
+// Wraps a call that uses the bus so it is atomic with respect to other tasks.
 #define SEN66_GUARDED(expr) ({ SEN66_LOCK(); esp_err_t _e = (expr); SEN66_UNLOCK(); _e; })
 
 // ------------------------------------------------------------------ CRC-8
-// Polinomio 0x31, inicio 0xFF, sin reflejar (Sensirion)
+// Polynomial 0x31, init 0xFF, not reflected (Sensirion)
 static uint8_t crc8(const uint8_t *d, size_t n)
 {
     uint8_t crc = 0xFF;
@@ -71,16 +71,16 @@ static uint8_t crc8(const uint8_t *d, size_t n)
     return crc;
 }
 
-// --------------------------------------------------------------- transporte
-// Escribe un comando de 16 bits seguido de `nargs` palabras, cada una con su
-// CRC, y espera `delay_ms` (el SEN66 NO usa clock stretching: responde NACK
-// mientras esta ocupado, de ahi la espera explicita de la hoja de datos).
+// --------------------------------------------------------------- transport
+// Writes a 16-bit command followed by `nargs` words, each with its CRC, and
+// waits `delay_ms` (the SEN66 does NOT use clock stretching: it NACKs while
+// busy, hence the explicit wait from the datasheet).
 static esp_err_t cmd_write(uint16_t cmd, const uint16_t *args, int nargs, int delay_ms)
 {
-    ESP_RETURN_ON_FALSE(s_dev, ESP_ERR_INVALID_STATE, TAG, "sin init");
+    ESP_RETURN_ON_FALSE(s_dev, ESP_ERR_INVALID_STATE, TAG, "not initialised");
 
     uint8_t buf[2 + 8 * 3];
-    ESP_RETURN_ON_FALSE(nargs <= 8, ESP_ERR_INVALID_ARG, TAG, "demasiados args");
+    ESP_RETURN_ON_FALSE(nargs <= 8, ESP_ERR_INVALID_ARG, TAG, "too many args");
 
     int n = 0;
     buf[n++] = (uint8_t)(cmd >> 8);
@@ -98,11 +98,11 @@ static esp_err_t cmd_write(uint16_t cmd, const uint16_t *args, int nargs, int de
     return ESP_OK;
 }
 
-// Lee `nwords` palabras (3 bytes cada una en el bus: dato + dato + CRC).
+// Reads `nwords` words (3 bytes each on the bus: data + data + CRC).
 static esp_err_t cmd_read(uint16_t *out, int nwords)
 {
-    ESP_RETURN_ON_FALSE(s_dev, ESP_ERR_INVALID_STATE, TAG, "sin init");
-    ESP_RETURN_ON_FALSE(nwords <= 16, ESP_ERR_INVALID_ARG, TAG, "lectura larga");
+    ESP_RETURN_ON_FALSE(s_dev, ESP_ERR_INVALID_STATE, TAG, "not initialised");
+    ESP_RETURN_ON_FALSE(nwords <= 16, ESP_ERR_INVALID_ARG, TAG, "read too long");
 
     uint8_t buf[16 * 3];
     ESP_RETURN_ON_ERROR(i2c_master_receive(s_dev, buf, nwords * 3, 200), TAG, "rx");
@@ -110,7 +110,7 @@ static esp_err_t cmd_read(uint16_t *out, int nwords)
     for (int i = 0; i < nwords; i++) {
         const uint8_t *w = &buf[i * 3];
         if (crc8(w, 2) != w[2]) {
-            ESP_LOGW(TAG, "CRC malo en la palabra %d", i);
+            ESP_LOGW(TAG, "bad CRC in word %d", i);
             return ESP_ERR_INVALID_CRC;
         }
         out[i] = (uint16_t)((w[0] << 8) | w[1]);
@@ -124,11 +124,11 @@ static esp_err_t cmd_query(uint16_t cmd, int delay_ms, uint16_t *out, int nwords
     return cmd_read(out, nwords);
 }
 
-// Convierte palabras a texto ASCII terminado en cero (nombre / numero de serie)
+// Converts words to a zero-terminated ASCII string (name / serial number)
 static void words_to_ascii(const uint16_t *w, int nwords, char *buf, size_t len)
 {
-    // El sensor ya devuelve la cadena terminada en cero y rellena el resto
-    // con ceros, asi que basta con copiar y garantizar el terminador.
+    // The sensor already returns the string zero-terminated and pads the rest
+    // with zeros, so copying and guaranteeing the terminator is enough.
     size_t n = 0;
     for (int i = 0; i < nwords && n + 2 < len; i++) {
         buf[n++] = (char)(w[i] >> 8);
@@ -138,16 +138,16 @@ static void words_to_ascii(const uint16_t *w, int nwords, char *buf, size_t len)
 }
 
 // -------------------------------------------------------------------- init
-// Si el ESP32 se reinicia a mitad de una transaccion (reflasheo, watchdog,
-// boton de reset), el SEN66 se queda enviando su byte: sujeta SDA a masa
-// esperando unos pulsos de reloj que ya no llegan, y el bus queda muerto.
-// Se libera dandole a mano los pulsos que le faltan y cerrando con un STOP.
-// Hay que hacerlo ANTES de instalar el driver, que se queda con los pines.
+// If the ESP32 restarts in the middle of a transaction (reflash, watchdog,
+// reset button), the SEN66 is left sending its byte: it holds SDA low
+// waiting for clock pulses that never arrive, and the bus is dead.
+// It is released by giving it the missing pulses by hand and finishing with
+// a STOP. This must be done BEFORE installing the driver, which takes the pins.
 static void bus_recover(int sda, int scl)
 {
     const gpio_config_t io = {
         .pin_bit_mask = (1ULL << sda) | (1ULL << scl),
-        .mode = GPIO_MODE_INPUT_OUTPUT_OD, // drenaje abierto: nadie fuerza el alto
+        .mode = GPIO_MODE_INPUT_OUTPUT_OD, // open drain: nobody drives it high
         .pull_up_en = GPIO_PULLUP_ENABLE,
     };
     if (gpio_config(&io) != ESP_OK) return;
@@ -164,7 +164,7 @@ static void bus_recover(int sda, int scl)
         esp_rom_delay_us(5);
         pulses++;
     }
-    // STOP: SDA sube mientras SCL esta alto
+    // STOP: SDA rises while SCL is high
     gpio_set_level(sda, 0);
     esp_rom_delay_us(5);
     gpio_set_level(scl, 1);
@@ -172,7 +172,7 @@ static void bus_recover(int sda, int scl)
     gpio_set_level(sda, 1);
     esp_rom_delay_us(5);
 
-    if (pulses) ESP_LOGW(TAG, "bus I2C bloqueado, liberado con %d pulsos", pulses);
+    if (pulses) ESP_LOGW(TAG, "I2C bus stuck, released with %d pulses", pulses);
     gpio_reset_pin(sda);
     gpio_reset_pin(scl);
 }
@@ -192,7 +192,7 @@ static esp_err_t bus_open(int sda, int scl)
     const i2c_device_config_t dev_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = SEN66_ADDR,
-        .scl_speed_hz = 100000, // maximo del SEN66
+        .scl_speed_hz = 100000, // SEN66 maximum
     };
     esp_err_t err = i2c_master_bus_add_device(s_bus, &dev_cfg, &s_dev);
     if (err != ESP_OK) {
@@ -210,12 +210,13 @@ static void bus_close(void)
 
 static esp_err_t sen66_product_name_unlocked(char *buf, size_t len);
 
-// Comprueba que quien contesta en 0x6B es de verdad un SEN6x y no otra cosa.
+// Checks that whatever answers at 0x6B really is a SEN6x and not something
+// else.
 static bool looks_like_sen66(void)
 {
     char name[32] = {0};
     if (sen66_product_name_unlocked(name, sizeof(name)) != ESP_OK) return false;
-    ESP_LOGI(TAG, "producto: '%s'", name);
+    ESP_LOGI(TAG, "product: '%s'", name);
     return strncmp(name, "SEN6", 4) == 0;
 }
 
@@ -233,8 +234,8 @@ esp_err_t sen66_init(bool autodetect)
         bus_recover(sda, scl);
         if (bus_open(sda, scl) != ESP_OK) continue;
 
-        // Reintentos: tras un reinicio el sensor puede tardar en volver a
-        // atender, y una sola pasada lo daba por ausente (visto en la placa).
+        // Retries: after a restart the sensor can take a while to respond
+        // again, and a single pass reported it as missing (seen on the board).
         bool found = false;
         for (int attempt = 0; attempt < 3 && !found; attempt++) {
             if (attempt) vTaskDelay(pdMS_TO_TICKS(60));
@@ -246,19 +247,19 @@ esp_err_t sen66_init(bool autodetect)
             s_scl = scl;
             s_present = true;
             if (i > 0) {
-                ESP_LOGW(TAG, "encontrado en SDA=%d SCL=%d (no en los de board.h);"
-                              " fija esos valores en BOARD_SEN66_PIN_*", sda, scl);
+                ESP_LOGW(TAG, "found at SDA=%d SCL=%d (not the ones in board.h);"
+                              " set those values in BOARD_SEN66_PIN_*", sda, scl);
             } else {
-                ESP_LOGI(TAG, "listo en SDA=%d SCL=%d", sda, scl);
+                ESP_LOGI(TAG, "ready at SDA=%d SCL=%d", sda, scl);
             }
             return ESP_OK;
         }
         bus_close();
-        if (i == 0 && autodetect) ESP_LOGW(TAG, "no responde en SDA=%d SCL=%d, barriendo header", sda, scl);
+        if (i == 0 && autodetect) ESP_LOGW(TAG, "no answer at SDA=%d SCL=%d, sweeping header", sda, scl);
     }
 
     s_present = false;
-    ESP_LOGE(TAG, "sensor no encontrado (revisa cableado I2C, 3V3 y GND)");
+    ESP_LOGE(TAG, "sensor not found (check I2C wiring, 3V3 and GND)");
     return ESP_ERR_NOT_FOUND;
 }
 
@@ -271,11 +272,11 @@ void sen66_deinit(void)
 void sen66_pins(int *sda, int *scl) { *sda = s_sda; *scl = s_scl; }
 bool sen66_present(void) { return s_present; }
 
-// ------------------------------------------------------------ configuracion
+// ------------------------------------------------------------ configuration
 esp_err_t sen66_set_temp_offset(float celsius)
 {
-    // offset en 1/200 C, pendiente en 1/10000, constante de tiempo en s,
-    // ranura 0..4. Solo tocamos el offset fijo de la ranura 0.
+    // offset in 1/200 C, slope in 1/10000, time constant in s, slot 0..4. We
+    // only touch the fixed offset of slot 0.
     const uint16_t args[4] = {
         (uint16_t)(int16_t)lrintf(celsius * 200.0f), 0, 0, 0,
     };
@@ -311,11 +312,12 @@ esp_err_t sen66_set_voc_state(const uint8_t state[SEN66_VOC_STATE_LEN])
     for (int i = 0; i < SEN66_VOC_STATE_LEN / 2; i++) {
         w[i] = (uint16_t)((state[i * 2] << 8) | state[i * 2 + 1]);
     }
-    // Solo surte efecto con el sensor parado; en marcha se ignora en silencio.
+    // Only takes effect with the sensor stopped; while running it is silently
+    // ignored.
     return SEN66_GUARDED(cmd_write(CMD_VOC_ALGO_STATE, w, SEN66_VOC_STATE_LEN / 2, 20));
 }
 
-// -------------------------------------------------------------- medicion
+// -------------------------------------------------------------- measurement
 esp_err_t sen66_start(void)
 {
     return SEN66_GUARDED(cmd_write(CMD_START_MEASUREMENT, NULL, 0, 50));
@@ -341,7 +343,7 @@ static esp_err_t sen66_read_unlocked(air_sample_t *out)
 {
     uint16_t ready[1];
     ESP_RETURN_ON_ERROR(cmd_query(CMD_GET_DATA_READY, 20, ready, 1), TAG, "data ready");
-    // palabra alta = relleno, palabra baja = bandera
+    // high word = padding, low word = flag
     if ((ready[0] & 0xFF) == 0) return ESP_ERR_NOT_FINISHED;
 
     uint16_t w[9];
@@ -361,7 +363,7 @@ static esp_err_t sen66_read_unlocked(air_sample_t *out)
     return ESP_OK;
 }
 
-// ------------------------------------------------------------ informacion
+// ------------------------------------------------------------ information
 static esp_err_t sen66_serial_unlocked(char *buf, size_t len)
 {
     uint16_t w[16];
@@ -373,7 +375,7 @@ static esp_err_t sen66_serial_unlocked(char *buf, size_t len)
 static esp_err_t sen66_product_name_unlocked(char *buf, size_t len)
 {
     uint16_t w[16];
-    ESP_RETURN_ON_ERROR(cmd_query(CMD_PRODUCT_NAME, 20, w, 16), TAG, "nombre");
+    ESP_RETURN_ON_ERROR(cmd_query(CMD_PRODUCT_NAME, 20, w, 16), TAG, "name");
     words_to_ascii(w, 16, buf, len);
     return ESP_OK;
 }
@@ -418,14 +420,14 @@ static esp_err_t sen66_forced_co2_recal_unlocked(uint16_t target_ppm, uint16_t *
 void sen66_status_text(uint32_t status, char *buf, size_t len)
 {
     static const struct { uint32_t bit; const char *txt; } k[] = {
-        {SEN66_ST_FAN_ERROR,   "ventilador"},
+        {SEN66_ST_FAN_ERROR,   "fan"},
         {SEN66_ST_RHT_ERROR,   "temp/hum"},
         {SEN66_ST_GAS_ERROR,   "VOC/NOx"},
         {SEN66_ST_CO2_1_ERROR, "CO2"},
         {SEN66_ST_CO2_2_ERROR, "CO2(2)"},
         {SEN66_ST_HCHO_ERROR,  "HCHO"},
-        {SEN66_ST_PM_ERROR,    "particulas"},
-        {SEN66_ST_FAN_WARNING, "aviso ventilador"},
+        {SEN66_ST_PM_ERROR,    "particulates"},
+        {SEN66_ST_FAN_WARNING, "fan warning"},
     };
     buf[0] = '\0';
     size_t n = 0;
@@ -438,9 +440,9 @@ void sen66_status_text(uint32_t status, char *buf, size_t len)
     if (!n) snprintf(buf, len, "OK");
 }
 
-// ---------------------------------------------------------- envoltorios
-// Todo lo que toca el bus pasa por aqui: una secuencia escribir-esperar-leer
-// tiene que ser atomica frente a las demas tareas.
+// ---------------------------------------------------------------- wrappers
+// Everything that touches the bus goes through here: a write-wait-read
+// sequence must be atomic with respect to the other tasks.
 esp_err_t sen66_read(air_sample_t *out) { return SEN66_GUARDED(sen66_read_unlocked(out)); }
 esp_err_t sen66_serial(char *buf, size_t len) { return SEN66_GUARDED(sen66_serial_unlocked(buf, len)); }
 esp_err_t sen66_product_name(char *buf, size_t len) { return SEN66_GUARDED(sen66_product_name_unlocked(buf, len)); }

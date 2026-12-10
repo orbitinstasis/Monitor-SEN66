@@ -1,6 +1,5 @@
-# Simulador de escritorio (SDL2): compila la MISMA UI y la misma logica que
-# el firmware, con datos sinteticos. Iterar aqui es 10x mas rapido que
-# flashear.
+# Desktop simulator (SDL2): compiles the SAME UI and logic as the firmware,
+# with synthetic data. Iterating here is 10x faster than flashing.
 #
 #   cmake -B build -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build -j
@@ -16,8 +15,8 @@ set(LVGL_DIR ${REPO_ROOT}/managed_components/lvgl__lvgl)
 if(NOT EXISTS ${LVGL_DIR}/CMakeLists.txt)
     message(FATAL_ERROR
         "No existe ${LVGL_DIR}.\n"
-        "Compila antes el firmware una vez (idf.py build) para que el gestor de "
-        "componentes descargue LVGL.")
+        "Build the firmware once first (idf.py build) so the component manager "
+        "downloads LVGL.")
 endif()
 
 set(LV_CONF_PATH ${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h CACHE STRING "" FORCE)

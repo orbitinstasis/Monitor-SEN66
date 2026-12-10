@@ -1,16 +1,16 @@
-// Monitor SEN66 — calidad del aire en la Waveshare ESP32-S3-Touch-AMOLED-1.75
+// Monitor SEN66: air quality on the Waveshare ESP32-S3-Touch-AMOLED-1.75
 //
-// Orden de arranque (importa):
-//   1. ajustes desde NVS
-//   2. pantalla y LVGL — ANTES de levantar WiFi, para que los buffers con DMA
-//      se lleven la RAM interna contigua que necesitan (leccion de CapsuleRadar)
-//   3. RTC -> reloj del sistema, para que el historico tenga eje temporal
-//   4. SEN66 en su propio bus I2C (comparte direccion 0x6B con el IMU)
-//   5. WiFi, servidor web y MQTT
+// Boot order (it matters):
+//   1. settings from NVS
+//   2. display and LVGL, BEFORE bringing up WiFi, so the DMA buffers get
+//      the contiguous internal RAM they need (lesson from CapsuleRadar)
+//   3. RTC -> system clock, so the history has a time axis
+//   4. SEN66 on its own I2C bus (shares address 0x6B with the IMU)
+//   5. WiFi, web server and MQTT
 //
-// Reparto de trabajo: la tarea del sensor habla por el bus I2C 1 y la del
-// port de LVGL por el bus 0 (tactil), asi que no hay bus compartido entre
-// nucleos y no hace falta serializarlas.
+// Division of work: the sensor task talks on I2C bus 1 and the LVGL port
+// task on bus 0 (touch), so no bus is shared between cores and they do
+// not need serialising.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +20,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_lvgl_port.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -27,7 +28,9 @@
 #include "freertos/task.h"
 
 #include "air.h"
+#include "alarm.h"
 #include "display.h"
+#include "fork_features.h"
 #include "ha_mqtt.h"
 #include "history.h"
 #include "net.h"
@@ -45,65 +48,65 @@
 static const char *TAG = "app";
 
 #define MQTT_PERIOD_S 10
-// Si pasa esto sin lectura buena, damos el sensor por perdido en pantalla.
+// If this passes without a good reading, the screen shows the sensor as lost.
 #define SAMPLE_STALE_S 15
-// Sin lectura buena en este tiempo damos el sensor por caido: dejamos de
-// publicar y lo anunciamos como no disponible.
+// With no good reading in this time we consider the sensor down: we stop
+// publishing and announce it as unavailable.
 #define SENSOR_DEAD_S 60
-// Cada cuanto intentar levantarlo otra vez una vez caido.
+// How often to try bringing it back once it is down.
 #define SENSOR_RETRY_S 30
-// Cada cuanto guardar el estado del algoritmo VOC.
+// How often to save the VOC algorithm state.
 #define VOC_SAVE_PERIOD_S 3600
-// --- Perfil de bateria ---------------------------------------------------
-// Al quitar el USB se aplican tres ahorros, y ninguno cuesta precision: la
-// pantalla se apaga (ver ui_set_on_battery), la radio duerme entre balizas y
-// se publica cada minuto en vez de cada diez.
+// --- Battery profile ----------------------------------------------------
+// Unplugging USB applies three savings, and none of them costs accuracy: the
+// screen turns off (see ui_set_on_battery), the radio sleeps between beacons
+// and it publishes every minute instead of every ten seconds.
 //
-// Lo que NO se hace, y es deliberado: ciclar el ventilador del SEN66. Seria
-// el mayor ahorro con diferencia, pero el ventilador es lo que hace pasar el
-// aire por la camara: parado, las particulas no se miden en absoluto, el CO2
-// se entera tarde de los cambios, los indices VOC/NOx pierden su muestreo a
-// 1 Hz y la temperatura sube por autocalentamiento. Ademas el SEN5x SI tenia
-// un modo de bajo consumo oficial y el SEN66 no lo tiene, lo que invita a
-// pensar que en este modelo no lo recomiendan. Si algun dia se quiere, hay
-// que medir antes cuanto tardan las lecturas en estabilizarse tras arrancar.
+// What is NOT done, deliberately: cycling the SEN66 fan. It would be by far
+// the biggest saving, but the fan is what moves air through the chamber:
+// stopped, particles are not measured at all, CO2 notices changes late, the
+// VOC/NOx indices lose their 1 Hz sampling and temperature rises from
+// self-heating. Also, the SEN5x DID have an official low-power mode and the
+// SEN66 does not, which suggests it is not recommended on this model. If it
+// is ever wanted, first measure how long readings take to settle after
+// starting.
 #define BATT_MQTT_PERIOD_S 60
 
-// Sensirion recomienda limpiar el ventilador una vez por semana. Con boton
-// manual no lo pulsa nadie, asi que se programa. La fecha de la ultima va a
-// NVS: si se guardara solo en RAM, cada reinicio reiniciaria la cuenta y con
-// lo que se reinicia esto no se limpiaria jamas.
+// Sensirion recommends cleaning the fan once a week. With a manual button
+// nobody presses it, so it is scheduled. The date of the last one goes to NVS:
+// if it were only kept in RAM, every restart would reset the count and, given
+// how often this restarts, it would never get cleaned.
 #define FAN_CLEAN_PERIOD_S (7 * 24 * 3600)
 
-// Cada cuanto anotar la bateria en el log. Sirve para medir el consumo real:
-// dos puntos separados en el tiempo dan la pendiente de descarga.
+// How often to log the battery. Used to measure real consumption: two points
+// apart in time give the discharge slope.
 #define BATT_LOG_PERIOD_S 300
-// Cada cuanto se PREGUNTA por la alimentacion (distinto de cada cuanto se
-// registra): de esto depende lo que tarda la pantalla en encenderse al
-// enchufar el cable.
+// How often the power source is CHECKED (different from how often it is
+// logged): this decides how long the screen takes to turn on when the cable is
+// plugged in.
 #define PMU_POLL_PERIOD_S 2
 
 static air_history_t *s_hist;
 static SemaphoreHandle_t s_lock;
-static air_sample_t s_sample;      // protegida por s_lock
+static air_sample_t s_sample;      // protected by s_lock
 static int64_t s_last_read_us;
 static bool s_sensor_ok;
-static bool s_had_reading;   // ha llegado alguna lectura desde el arranque
-// Definida mas abajo, junto a la recalibracion; la usa fan_clean_check.
+static bool s_had_reading;   // a reading has arrived since boot
+// Defined further down, next to the recalibration; used by fan_clean_check.
 static esp_err_t fan_clean_run(void);
-// Lo escribe la tarea del sensor y lo lee el temporizador de la UI. LVGL no
-// es seguro entre tareas: tocar sus objetos desde la tarea del sensor era
-// pedir problemas, y ademas cambiar el brillo desde alli compite con el
-// volcado de pantalla.
+// Written by the sensor task and read by the UI timer. LVGL is not
+// thread-safe: touching its objects from the sensor task was asking for
+// trouble, and changing the brightness from there also competes with the
+// screen flush.
 static volatile bool s_on_battery;
 
-// ------------------------------------------------------------------- reloj
-// El RTC guarda UTC; la hora local se saca con la TZ de los ajustes. Asi
-// NTP, el RTC y las graficas hablan todos del mismo tiempo.
+// ------------------------------------------------------------------- clock
+// The RTC stores UTC; local time comes from the TZ in the settings. That way
+// NTP, the RTC and the charts all talk about the same time.
 
-// timegm() no esta declarada en la newlib de ESP-IDF sin _GNU_SOURCE, y
-// mktime() interpretaria la hora como local. El algoritmo de dias desde la
-// era civil (Howard Hinnant) es corto y no depende de la libc.
+// timegm() is not declared in ESP-IDF's newlib without _GNU_SOURCE, and
+// mktime() would treat the time as local. The days-from-civil algorithm
+// (Howard Hinnant) is short and does not depend on the libc.
 static time_t tm_to_utc(const struct tm *t)
 {
     int y = t->tm_year + 1900;
@@ -122,21 +125,21 @@ static void clock_from_rtc(void)
     struct tm tm_utc;
     esp_err_t err = rtc_pcf85063_get(&tm_utc);
     if (err == ESP_ERR_INVALID_STATE) {
-        ESP_LOGW(TAG, "el RTC perdio la hora (sin pila?); espero a NTP");
+        ESP_LOGW(TAG, "the RTC lost the time (no battery?); waiting for NTP");
         return;
     }
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "RTC no disponible: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "RTC not available: %s", esp_err_to_name(err));
         return;
     }
     const time_t t = tm_to_utc(&tm_utc);
-    if (t < 1700000000) { // anterior a nov-2023: basura
-        ESP_LOGW(TAG, "hora del RTC no creible, espero a NTP");
+    if (t < 1700000000) { // before Nov 2023: garbage
+        ESP_LOGW(TAG, "RTC time not believable, waiting for NTP");
         return;
     }
     struct timeval tv = {.tv_sec = t};
     settimeofday(&tv, NULL);
-    ESP_LOGI(TAG, "hora tomada del RTC: %s", asctime(&tm_utc));
+    ESP_LOGI(TAG, "time taken from the RTC: %s", asctime(&tm_utc));
 }
 
 static void clock_to_rtc(void)
@@ -144,23 +147,24 @@ static void clock_to_rtc(void)
     const time_t now = time(NULL);
     struct tm tm_utc;
     gmtime_r(&now, &tm_utc);
-    if (rtc_pcf85063_set(&tm_utc) == ESP_OK) ESP_LOGI(TAG, "RTC puesto en hora");
+    if (rtc_pcf85063_set(&tm_utc) == ESP_OK) ESP_LOGI(TAG, "RTC time set");
 }
 
 // ------------------------------------------------------------------ sensor
-// El indice VOC no es una medida absoluta: el sensor aprende el ambiente
-// durante horas. Sin esto, cada reinicio tira ese aprendizaje y los indices
-// no significan nada hasta pasado un buen rato.
+// The VOC index is not an absolute measurement: the sensor learns the room
+// over hours. Without this, every restart throws away that learning and the
+// indices mean nothing for quite a while.
 static void voc_state_restore(void)
 {
     uint8_t st[SEN66_VOC_STATE_LEN];
     if (settings_load_voc_state(st, sizeof(st)) != ESP_OK) {
-        ESP_LOGI(TAG, "sin estado VOC guardado: el sensor aprendera de cero");
+        ESP_LOGI(TAG, "no saved VOC state: the sensor will learn from scratch");
         return;
     }
-    // Solo cala con el sensor parado, de ahi que esto vaya antes del start.
+    // It only takes effect with the sensor stopped, hence this goes before the
+    // start.
     if (sen66_set_voc_state(st) == ESP_OK) {
-        ESP_LOGI(TAG, "estado del algoritmo VOC restaurado");
+        ESP_LOGI(TAG, "VOC algorithm state restored");
     }
 }
 
@@ -170,9 +174,10 @@ static void voc_state_save(void)
     if (sen66_get_voc_state(st) != ESP_OK) return;
     const int64_t t0 = esp_timer_get_time();
     if (settings_save_voc_state(st, sizeof(st)) == ESP_OK) {
-        // Medimos lo que cuesta: escribir en NVS bloquea, y queriamos saber
-        // si estos 8 bytes justifican la fama de congelar un segundo.
-        ESP_LOGI(TAG, "estado VOC guardado (%lld ms)",
+        // We measure the cost: writing to NVS blocks, and we wanted to know
+        // whether these 8 bytes justify its reputation for freezing for a
+        // second.
+        ESP_LOGI(TAG, "VOC state saved (%lld ms)",
                  (esp_timer_get_time() - t0) / 1000);
     }
 }
@@ -185,68 +190,114 @@ static void sensor_configure(void)
 
     if (sen66_serial(serial, sizeof(serial)) == ESP_OK &&
         sen66_version(&maj, &min) == ESP_OK) {
-        ESP_LOGI(TAG, "SEN66 serie %s, firmware %u.%u", serial, maj, min);
+        ESP_LOGI(TAG, "SEN66 serial %s, firmware %u.%u", serial, maj, min);
     }
 
-    // Estos ajustes exigen el sensor parado, asi que van antes del start.
+    // These settings require the sensor stopped, so they go before the start.
     if (cfg->temp_offset_dc != 0) {
         sen66_set_temp_offset(cfg->temp_offset_dc / 10.0f);
-        ESP_LOGI(TAG, "correccion de temperatura: %+.1f C", cfg->temp_offset_dc / 10.0f);
+        ESP_LOGI(TAG, "temperature correction: %+.1f C", cfg->temp_offset_dc / 10.0f);
     }
     if (cfg->altitude_m != 0) sen66_set_altitude(cfg->altitude_m);
     sen66_set_co2_asc(cfg->co2_asc);
 }
 
-// Limpieza semanal del ventilador (10 s a maxima velocidad). Necesita hora
-// real, asi que no hace nada hasta que el RTC o el NTP la den por buena.
+// Weekly fan clean (10 s at maximum speed). It needs real time, so it does
+// nothing until the RTC or NTP give a trustworthy clock.
 static void fan_clean_check(void)
 {
     const time_t ahora = time(NULL);
-    if (ahora < 1700000000) return; // sin hora fiable todavia
+    if (ahora < 1700000000) return; // no reliable time yet
 
     settings_t *cfg = settings_get();
     if (cfg->last_fan_clean == 0) {
-        // Primer arranque con esta funcion: no limpiamos de golpe, solo
-        // anotamos la fecha para empezar a contar.
+        // First boot with this feature: we do not clean straight away, we just
+        // record the date to start counting.
         cfg->last_fan_clean = (uint32_t)ahora;
         settings_save();
         return;
     }
     if ((uint32_t)ahora - cfg->last_fan_clean < FAN_CLEAN_PERIOD_S) return;
 
-    ESP_LOGI(TAG, "limpieza semanal del ventilador");
+    ESP_LOGI(TAG, "weekly fan clean");
     if (fan_clean_run() == ESP_OK) {
         cfg->last_fan_clean = (uint32_t)ahora;
         settings_save();
     }
 }
 
-// Aviso sonoro del CO2, con histeresis: dispara al pasar el umbral y no se
-// rearma hasta bajar del de despeje. Sin eso, un valor rondando el limite
-// pitaria cada pocos segundos y acabarias desenchufando el altavoz.
-static void alarm_check(float co2)
+// Sound alerts: one threshold rule per metric (settings alarm_rule[], set in
+// the web panel) plus the VOC jump detector. The decision logic lives in
+// alarm.c (pure, tested on a PC); this only feeds it readings and drives the
+// speaker. A trigger starts the repeating alarm (sound.c), which stops when
+// silenced (web panel or touch), after the auto-silence time, or when every
+// threshold alarm is back to normal. While snoozed, alarms are logged but do not ring.
+static void alarm_log(air_metric_t m, alarm_event_t e, float v)
 {
-    static bool disparada;
-    const settings_t *cfg = settings_get();
-    if (!cfg->alarm_enabled || !sound_available() || isnan(co2)) return;
-
-    if (!disparada && co2 >= cfg->alarm_co2_ppm) {
-        disparada = true;
-        ESP_LOGW(TAG, "CO2 %.0f ppm: aviso", co2);
-        sound_play(SOUND_ALERT);
-    } else if (disparada && co2 <= cfg->alarm_clear_ppm) {
-        disparada = false;
-        ESP_LOGI(TAG, "CO2 %.0f ppm: ventilado", co2);
-        sound_play(SOUND_CLEAR);
+    if (e == ALARM_EV_NONE) return;
+    const int dec = air_metric_decimals(m);
+    if (e == ALARM_EV_TRIGGER) {
+        ESP_LOGW(TAG, "%s %.*f %s: alert", air_metric_label(m), dec, v, air_metric_unit_ui(m));
+    } else {
+        ESP_LOGI(TAG, "%s %.*f %s: back to normal", air_metric_label(m), dec, v, air_metric_unit_ui(m));
     }
 }
 
-// ------------------------------------------- recalibracion forzada de CO2
-// El panel web solo la pide; la ejecuta sensor_task. El comando exige la
-// medicion PARADA, y hacer el stop/start desde el hilo del servidor se
-// pisaria con la lectura de cada segundo.
-static volatile uint16_t s_recal_ppm;   // 0 = no hay peticion pendiente
-static char s_recal_msg[96];            // protegido por s_lock
+static void alarm_check(const air_sample_t *s)
+{
+    static alarm_hyst_t hyst[AIR_METRIC_COUNT];
+    static alarm_rise_t voc_rise; // zero-initialised = empty
+    const settings_t *cfg = settings_get();
+    if (!sound_available()) return;
+
+    const uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000);
+    bool alert = false, clear = false, any_active = false;
+
+    for (int i = 0; i < AIR_METRIC_COUNT; i++) {
+        const air_metric_t m = (air_metric_t)i;
+        float v = s->v[m];
+        // The VOC and NOx indices read 0 while Sensirion's algorithm warms up
+        // (power-on, fan clean). Treat that as "no reading", not as clean air,
+        // or a fan clean would clear an active alarm.
+        if ((m == AIR_VOC || m == AIR_NOX) && !(v > 0)) v = NAN;
+        const alarm_rule_t *r = &cfg->alarm_rule[m];
+        const alarm_event_t e = alarm_hyst_update(&hyst[m], r->enabled, v, r->on, r->off);
+        alarm_log(m, e, v);
+        alert |= (e == ALARM_EV_TRIGGER);
+        clear |= (e == ALARM_EV_CLEAR);
+        any_active |= hyst[m].active;
+    }
+
+    // The rise alert beeps and re-arms quietly: when the jump settles the
+    // air may still be bad, so a "cleared" tone would be misleading.
+    const float voc_v = (s->v[AIR_VOC] > 0) ? s->v[AIR_VOC] : NAN;
+    const alarm_event_t e = alarm_rise_update(&voc_rise, cfg->alarm_voc_rise_enabled, voc_v,
+                                              now_s, cfg->alarm_voc_rise,
+                                              (uint32_t)cfg->alarm_voc_rise_min * 60);
+    if (e == ALARM_EV_TRIGGER) {
+        ESP_LOGW(TAG, "VOC jumped %u points in %u min (now %.0f): alert",
+                 cfg->alarm_voc_rise, cfg->alarm_voc_rise_min, voc_v);
+        alert = true;
+    } else if (e == ALARM_EV_CLEAR) {
+        ESP_LOGI(TAG, "VOC rise settled (now %.0f): re-armed", voc_v);
+    }
+
+    if (alert) {
+        const uint32_t snoozed = sound_snooze_left_s();
+        if (snoozed) ESP_LOGI(TAG, "alarm snoozed (%u s left): not ringing", (unsigned)snoozed);
+        else sound_ring_start();
+    } else if (clear && !any_active) {
+        if (sound_ringing()) sound_ring_stop();
+        if (!sound_snooze_left_s()) sound_play(SOUND_CLEAR);
+    }
+}
+
+// ------------------------------------------------ forced CO2 recalibration
+// The web panel only requests it; sensor_task runs it. The command requires
+// measurement STOPPED, and doing the stop/start from the server thread would
+// clash with the once-a-second reading.
+static volatile uint16_t s_recal_ppm;   // 0 = no pending request
+static char s_recal_msg[96];            // protected by s_lock
 
 static void recal_set_msg(const char *m)
 {
@@ -255,13 +306,13 @@ static void recal_set_msg(const char *m)
     xSemaphoreGive(s_lock);
 }
 
-static volatile bool s_fanclean_req;   // limpieza manual pendiente
+static volatile bool s_fanclean_req;   // manual fan clean pending
 
 static bool recal_request(uint16_t ppm)
 {
     if (ppm < 400 || ppm > 2000) return false;
     if (!s_sensor_ok || s_recal_ppm != 0 || s_fanclean_req) return false;
-    recal_set_msg("recalibrando...");
+    recal_set_msg("recalibrating...");
     s_recal_ppm = ppm;
     return true;
 }
@@ -273,15 +324,16 @@ static void recal_status(char *out, size_t len)
     xSemaphoreGive(s_lock);
 }
 
-// Parar y arrancar la medicion a mano. Sirve para medir cuanto ruido mete el
-// ventilador del sensor, que es lo que decide si un sonometro tiene sentido
-// dentro de esta carcasa. Va por el mismo camino que la recalibracion y por
-// la misma razon: pararlo desde el hilo del servidor se pisaria con la
-// lectura de cada segundo.
+// Stop and start measurement by hand. Used to measure how much noise the
+// sensor fan adds, which decides whether a sound meter makes sense inside this
+// case. It takes the same path as the recalibration and for the same reason:
+// stopping it from the server thread would clash with the once-a-second
+// reading.
 //
-// OJO: parado no se mide NADA. Es un diagnostico, no un modo de ahorro; esa
-// decision ya se tomo y esta razonada en el comentario de app_main.
-static volatile int s_fan_request;  // 0 = nada, 1 = arrancar, -1 = parar
+// CAREFUL: stopped, NOTHING is measured. It is a diagnostic, not a
+// power-saving mode; that decision has already been made and is reasoned in
+// the comment in app_main.
+static volatile int s_fan_request;  // 0 = nothing, 1 = start, -1 = stop
 
 static bool fan_request(bool on)
 {
@@ -290,55 +342,56 @@ static bool fan_request(bool on)
     return true;
 }
 
-// Solo desde sensor_task.
+// Only from sensor_task.
 static void recal_run(uint16_t ppm)
 {
     char msg[96];
 
-    // Parar tira el aprendizaje del VOC, asi que se guarda antes y se devuelve
-    // despues: leer ese estado se puede en marcha, escribirlo solo parado.
+    // Stopping throws away the VOC learning, so it is saved before and
+    // restored after: that state can be read while running, but only written
+    // while stopped.
     uint8_t voc[SEN66_VOC_STATE_LEN];
     const bool tengo_voc = (sen66_get_voc_state(voc) == ESP_OK);
 
     uint16_t bruto = 0xFFFF;
     esp_err_t err = sen66_stop();
     if (err == ESP_OK) {
-        // Sensirion pide 600 ms entre parar y recalibrar. sen66_stop() ya
-        // espera de sobra, pero dejarlo escrito cuesta nada y protege de que
-        // alguien recorte esa espera algun dia.
+        // Sensirion asks for 600 ms between stopping and recalibrating.
+        // sen66_stop() already waits more than enough, but writing it down
+        // costs nothing and protects against someone shortening that wait one
+        // day.
         vTaskDelay(pdMS_TO_TICKS(600));
         err = sen66_forced_co2_recal(ppm, &bruto);
     }
 
     if (err == ESP_OK && bruto != 0xFFFF) {
-        // La correccion viene con un desplazamiento de 0x8000, en ppm.
+        // The correction comes with a 0x8000 offset, in ppm.
         const int corr = (int)bruto - 0x8000;
-        snprintf(msg, sizeof(msg), "recalibrado a %u ppm (correccion %+d ppm)", ppm, corr);
+        snprintf(msg, sizeof(msg), "recalibrated to %u ppm (correction %+d ppm)", ppm, corr);
         ESP_LOGI(TAG, "%s", msg);
     } else {
-        snprintf(msg, sizeof(msg), "la recalibracion fallo (%s)", esp_err_to_name(err));
+        snprintf(msg, sizeof(msg), "recalibration failed (%s)", esp_err_to_name(err));
         ESP_LOGW(TAG, "%s", msg);
     }
 
-    // Volver a medir SIEMPRE, aunque haya fallado: dejar el sensor parado
-    // seria peor que no haberlo intentado.
+    // ALWAYS start measuring again, even if it failed: leaving the sensor
+    // stopped would be worse than never trying.
     if (tengo_voc) sen66_set_voc_state(voc);
     if (sen66_start() != ESP_OK) {
-        strlcat(msg, " y el sensor no rearranca", sizeof(msg));
-        ESP_LOGE(TAG, "el sensor no rearranca tras recalibrar");
-        s_sensor_ok = false;  // que lo recoja la deteccion de sensor muerto
+        strlcat(msg, " and the sensor does not restart", sizeof(msg));
+        ESP_LOGE(TAG, "the sensor does not restart after recalibrating");
+        s_sensor_ok = false;  // let the dead-sensor detection pick it up
     }
     recal_set_msg(msg);
 }
 
-// ------------------------------------------------ limpieza del ventilador
-// Solo desde sensor_task. "Start Fan Cleaning" solo esta disponible en Idle
-// (datasheet, tabla de comandos: "During measurement: no"). Mandado en
-// medicion el sensor lo acepta y lo ignora, que es lo que pasaba: el boton no
-// hacia nada y la limpieza semanal se apuntaba como hecha sin que el
-// ventilador girase. Ahora: parar, limpiar, esperar los 10 s que pide el
-// datasheet, rearrancar. El estado VOC se guarda y se devuelve, como en la
-// recalibracion.
+// ------------------------------------------------------------- fan clean
+// Only from sensor_task. "Start Fan Cleaning" is only available in Idle
+// (datasheet, command table: "During measurement: no"). Sent while measuring,
+// the sensor accepts and ignores it, which is what used to happen: the button
+// did nothing and the weekly clean was recorded as done without the fan
+// spinning. Now: stop, clean, wait the 10 s the datasheet asks for, restart.
+// The VOC state is saved and restored, as in the recalibration.
 static esp_err_t fan_clean_run(void)
 {
     uint8_t voc[SEN66_VOC_STATE_LEN];
@@ -346,18 +399,19 @@ static esp_err_t fan_clean_run(void)
 
     esp_err_t err = sen66_stop();
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "limpieza: el sensor no se para (%s)", esp_err_to_name(err));
+        ESP_LOGW(TAG, "fan clean: the sensor does not stop (%s)", esp_err_to_name(err));
         return err;
     }
     err = sen66_fan_clean();
-    if (err != ESP_OK) ESP_LOGW(TAG, "limpieza: el comando fallo (%s)", esp_err_to_name(err));
-    // 10 s a maxima velocidad; el datasheet pide esperar >= 10 s antes de medir.
+    if (err != ESP_OK) ESP_LOGW(TAG, "fan clean: the command failed (%s)", esp_err_to_name(err));
+    // 10 s at maximum speed; the datasheet asks to wait >= 10 s before
+    // measuring.
     vTaskDelay(pdMS_TO_TICKS(11000));
 
     if (have_voc) sen66_set_voc_state(voc);
     if (sen66_start() != ESP_OK) {
-        ESP_LOGE(TAG, "el sensor no rearranca tras la limpieza");
-        s_sensor_ok = false;  // que lo recoja la deteccion de sensor muerto
+        ESP_LOGE(TAG, "the sensor does not restart after the fan clean");
+        s_sensor_ok = false;  // let the dead-sensor detection pick it up
     }
     return err;
 }
@@ -369,11 +423,11 @@ static bool fanclean_request(void)
     return true;
 }
 
-// Reinicia el bus y el sensor. Un tropiezo del I2C dejaba el aparato mudo
-// hasta el siguiente reinicio a mano.
+// Resets the bus and the sensor. An I2C hiccup used to leave the device silent
+// until the next manual restart.
 static void sensor_recover(void)
 {
-    ESP_LOGW(TAG, "el sensor lleva %d s sin responder: reiniciando el bus", SENSOR_DEAD_S);
+    ESP_LOGW(TAG, "the sensor has not responded for %d s: resetting the bus", SENSOR_DEAD_S);
     sen66_deinit();
     vTaskDelay(pdMS_TO_TICKS(200));
     if (sen66_init(false) != ESP_OK) return;
@@ -381,7 +435,7 @@ static void sensor_recover(void)
     voc_state_restore();
     if (sen66_start() != ESP_OK) { sen66_deinit(); return; }
     s_sensor_ok = true;
-    ESP_LOGI(TAG, "sensor recuperado");
+    ESP_LOGI(TAG, "sensor recovered");
 }
 
 static void sensor_task(void *arg)
@@ -399,11 +453,11 @@ static void sensor_task(void *arg)
     for (;;) {
         const int64_t now = esp_timer_get_time();
 
-        // ---- perfil segun haya USB o no ----
-        // DETECTAR el cambio y REGISTRARLO son dos cadencias distintas. Iban
-        // juntas cada 5 minutos, y por eso enchufar el cable no encendia la
-        // pantalla: el aparato no se enteraba hasta cinco minutos despues.
-        // pmu_read() ya cachea ~2 s, asi que preguntar a ese ritmo es gratis.
+        // ---- profile depending on whether USB is present ----
+        // DETECTING the change and LOGGING it are two different cadences. They used
+        // to run together every 5 minutes, which is why plugging in the cable did not
+        // turn the screen on: the device did not notice until five minutes later.
+        // pmu_read() already caches ~2 s, so polling at that rate is free.
         if (pmu_available() && now >= next_pmu_us) {
             next_pmu_us = now + (int64_t)PMU_POLL_PERIOD_S * 1000000;
             pmu_status_t b;
@@ -411,14 +465,14 @@ static void sensor_task(void *arg)
                 const bool sin_usb = b.present && !b.vbus;
                 if (sin_usb != on_battery) {
                     on_battery = sin_usb;
-                    ESP_LOGW(TAG, "perfil de %s", on_battery ? "BATERIA" : "red");
+                    ESP_LOGW(TAG, "%s profile", on_battery ? "BATTERY" : "mains");
                     net_set_power_save(on_battery);
-                    s_on_battery = on_battery; // la UI lo recoge en su tick
+                    s_on_battery = on_battery; // the UI picks it up on its tick
                 }
                 if (b.present && now >= next_batt_us) {
                     next_batt_us = now + (int64_t)BATT_LOG_PERIOD_S * 1000000;
-                    ESP_LOGI(TAG, "bateria %d%% (%u mV)%s", b.percent, b.millivolts,
-                             b.charging ? " cargando" : b.vbus ? " con USB" : " EN BATERIA");
+                    ESP_LOGI(TAG, "battery %d%% (%u mV)%s", b.percent, b.millivolts,
+                             b.charging ? " charging" : b.vbus ? " on USB" : " ON BATTERY");
                 }
             }
         }
@@ -429,12 +483,12 @@ static void sensor_task(void *arg)
         }
 
         if (s_fanclean_req) {
-            ESP_LOGI(TAG, "limpieza manual del ventilador");
+            ESP_LOGI(TAG, "manual fan clean");
             const esp_err_t e = fan_clean_run();
             s_fanclean_req = false;
             const time_t t = time(NULL);
             if (e == ESP_OK && t > 1700000000) {
-                // Reinicia la cuenta semanal: acabamos de limpiar.
+                // Resets the weekly count: we have just cleaned.
                 settings_get()->last_fan_clean = (uint32_t)t;
                 settings_save();
             }
@@ -444,11 +498,12 @@ static void sensor_task(void *arg)
             const bool encender = s_fan_request > 0;
             s_fan_request = 0;
             const esp_err_t e = encender ? sen66_start() : sen66_stop();
-            ESP_LOGW(TAG, "medicion %s a mano: %s", encender ? "arrancada" : "parada",
+            ESP_LOGW(TAG, "measurement %s by hand: %s", encender ? "started" : "stopped",
                      esp_err_to_name(e));
-            // Parada la medicion no llegan lecturas, y a los SENSOR_DEAD_S la
-            // deteccion de sensor muerto intentaria recuperarlo. Para un
-            // diagnostico corto da igual; si se alarga, se recupera solo.
+            // With measurement stopped no readings arrive, and after
+            // SENSOR_DEAD_S the dead-sensor detection would try to recover it.
+            // For a short diagnostic that does not matter; if it drags on, it
+            // recovers by itself.
         }
 
         if (s_sensor_ok) {
@@ -456,9 +511,10 @@ static void sensor_task(void *arg)
             air_sample_clear(&fresh);
             const esp_err_t err = sen66_read(&fresh);
 
-            // El ruido no viene del SEN66: lo miden los microfonos de la
-            // placa, en su propia tarea. Se cuela en la misma muestra para
-            // que herede historial, graficas y publicacion sin caso aparte.
+            // Noise does not come from the SEN66: the board's microphones
+            // measure it, in their own task. It is slipped into the same
+            // sample so it inherits history, charts and publishing with no
+            // special case.
             if (mic_available()) {
                 const float dbfs = mic_level_dbfs();
                 if (!isnan(dbfs)) {
@@ -469,18 +525,18 @@ static void sensor_task(void *arg)
             if (err == ESP_OK) {
                 s_last_read_us = esp_timer_get_time();
                 s_had_reading = true;
-                alarm_check(fresh.v[AIR_CO2]);
+                alarm_check(&fresh);
                 xSemaphoreTake(s_lock, portMAX_DELAY);
                 s_sample = fresh;
                 xSemaphoreGive(s_lock);
                 air_history_push(s_hist, &fresh, time(NULL));
             } else if (err != ESP_ERR_NOT_FINISHED) {
-                ESP_LOGW(TAG, "lectura fallida: %s", esp_err_to_name(err));
+                ESP_LOGW(TAG, "read failed: %s", esp_err_to_name(err));
             }
         }
 
-        // Referencia para la frescura: la ultima lectura buena o, si aun no ha
-        // habido ninguna, el arranque de la tarea.
+        // Reference for freshness: the last good reading or, if there has not
+        // been one yet, the start of the task.
         const int64_t ref = s_last_read_us ? s_last_read_us : alive_since_us;
         const bool vivo = s_sensor_ok && (now - ref) < (int64_t)SENSOR_DEAD_S * 1000000;
 
@@ -494,7 +550,7 @@ static void sensor_task(void *arg)
         if (vivo && now >= next_voc_us) {
             next_voc_us = now + (int64_t)VOC_SAVE_PERIOD_S * 1000000;
             voc_state_save();
-            fan_clean_check(); // aprovechamos el mismo despertar horario
+            fan_clean_check(); // piggyback on the same hourly wake-up
         }
 
         if (vivo && now >= next_mqtt_us) {
@@ -506,13 +562,15 @@ static void sensor_task(void *arg)
             ha_mqtt_publish(&snap);
         }
 
-        // El SEN66 entrega un dato por segundo; sondear cada 500 ms lo coge
-        // fresco sin castigar el bus.
+        // The SEN66 delivers one value per second; polling every 500 ms
+        // catches it fresh without hammering the bus.
         vTaskDelay(pdMS_TO_TICKS(500));
     }
 }
 
 // ---------------------------------------------------------------------- UI
+static const air_history_t *get_history_for_web(void) { return s_hist; }
+
 static void get_sample_for_web(air_sample_t *out)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -533,8 +591,8 @@ static void status_message(char *buf, size_t len)
     } else if (!s_had_reading) {
         snprintf(buf, len, "%s", T(STR_WARMING));
     } else if (age > SAMPLE_STALE_S) {
-        // Antes esto tambien decia "calentando", que a las cinco horas de
-        // funcionamiento es mentira.
+        // This used to say "warming up" as well, which after five hours of
+        // running is a lie.
         snprintf(buf, len, "%s", T(STR_NOT_RESPONDING));
     } else if (net_state() == NET_PORTAL) {
         snprintf(buf, len, T(STR_SETUP_AT), net_ap_ssid());
@@ -543,9 +601,9 @@ static void status_message(char *buf, size_t len)
     }
 }
 
-// Un solo temporizador a 1 Hz para todo lo periodico de la UI: refrescar
-// valores, rotar pagina y atenuar. Lo llama el port de LVGL, asi que ya
-// estamos dentro del contexto correcto.
+// A single 1 Hz timer for everything periodic in the UI: refresh values,
+// rotate pages and dim. The LVGL port calls it, so we are already in the right
+// context.
 static void ui_timer_cb(lv_timer_t *t)
 {
     (void)t;
@@ -567,22 +625,62 @@ static void ui_timer_cb(lv_timer_t *t)
 
     ui_update(&snap);
     int bat_pct = -1;
-    bool charging = false;
+    bool charging = false, usb = false;
     pmu_status_t b;
-    if (pmu_available() && pmu_read(&b) == ESP_OK && b.present) {
-        bat_pct = b.percent;
-        charging = b.charging;
+    if (pmu_available() && pmu_read(&b) == ESP_OK) {
+        usb = b.vbus;
+        if (b.present) {
+            bat_pct = b.percent;
+            charging = b.charging;
+        }
     }
     ui_set_ip(net_ip());
     ui_set_status(time_str, net_state() == NET_CONNECTED, ha_mqtt_connected(), msg,
-                  bat_pct, charging);
+                  bat_pct, charging, usb);
     ui_set_on_battery(s_on_battery);
+
+    // Touch to silence the alarm. LVGL resets its inactivity timer on every
+    // touch, so a touch after the ring started shows up as an inactivity time
+    // shorter than the time since we first saw the ring. ui_wake() also marks
+    // activity, which is why the start time is taken right after calling it.
+    static uint32_t ring_seen_ms; // lv_tick when the ring was first seen; 0 = none
+    if (sound_ringing()) {
+        if (!ring_seen_ms) {
+            ui_wake();                     // light the screen so the banner is seen
+            ring_seen_ms = lv_tick_get() | 1;
+        } else if (lv_display_get_inactive_time(NULL) + 300 < lv_tick_elaps(ring_seen_ms)) {
+            ESP_LOGI(TAG, "alarm silenced by touch");
+            sound_ring_stop();
+        }
+    } else {
+        ring_seen_ms = 0;
+    }
+    ui_set_alarm(sound_ringing());
+
     ui_tick_1s();
 }
 
 void app_main(void)
 {
     ESP_LOGI(TAG, "%s v%s", APP_NAME, APP_VERSION);
+
+    // fork.4: dynamic frequency scaling, 80-240 MHz, no light sleep (as
+    // PrintSphere does on this board). Drivers hold the clock up while they
+    // work (SPI flushes, WiFi, I2S), so this only saves power when idle. Note:
+    // the I2S channels stay enabled while the microphones / speaker clocks are
+    // on, which keeps the clock at maximum; the saving grows once the
+    // microphone path is switched off. Needs CONFIG_PM_ENABLE.
+#if CONFIG_PM_ENABLE
+    {
+        const esp_pm_config_t pm = {
+            .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+            .min_freq_mhz = 80,
+            .light_sleep_enable = false,
+        };
+        const esp_err_t pm_err = esp_pm_configure(&pm);
+        if (pm_err != ESP_OK) ESP_LOGW(TAG, "frequency scaling not enabled: %s", esp_err_to_name(pm_err));
+    }
+#endif
 
     ESP_ERROR_CHECK(settings_load());
     const settings_t *cfg = settings_get();
@@ -593,7 +691,7 @@ void app_main(void)
     s_lock = xSemaphoreCreateMutex();
     air_sample_clear(&s_sample);
 
-    // 26 KB de historico: a PSRAM, que la interna la necesitan DMA y TLS.
+    // 26 KB of history: to PSRAM, because DMA and TLS need the internal RAM.
     s_hist = heap_caps_malloc(sizeof(air_history_t), MALLOC_CAP_SPIRAM);
     if (!s_hist) s_hist = malloc(sizeof(air_history_t));
     ESP_ERROR_CHECK(s_hist ? ESP_OK : ESP_ERR_NO_MEM);
@@ -602,15 +700,20 @@ void app_main(void)
     ESP_ERROR_CHECK(display_init());
 
     ESP_ERROR_CHECK(rtc_pcf85063_init(display_i2c_bus()));
-    pmu_init(display_i2c_bus()); // sin ESP_ERROR_CHECK: sin PMU se sigue viviendo
-    // El AXP2101 arranca con 200 mA de carga, que con la celda de 1000 mAh de
-    // este aparato son casi cinco horas. 500 mA es medio C: rapido y suave.
+    pmu_init(display_i2c_bus()); // no ESP_ERROR_CHECK: we can live without a PMU
+    // The AXP2101 starts with 200 mA charging, which with this device's 1000
+    // mAh cell is almost five hours. 500 mA is half C: fast and gentle.
     pmu_set_charge_current(500);
     if (sound_init(display_i2c_bus()) == ESP_OK) {
-        sound_set_volume(settings_get()->alarm_volume);
-        // Los microfonos van DESPUES: usan el canal de recepcion que crea
-        // sound_init(), en el mismo puerto I2S.
+        const settings_t *c = settings_get();
+        sound_set_volume(c->alarm_volume);
+        sound_ring_config(c->alarm_beep_on_ms, c->alarm_beep_off_ms,
+                          c->alarm_beep_hz, c->alarm_ring_s);
+        // The microphones go AFTER: they use the receive channel created by
+        // sound_init(), on the same I2S port.
+#if FEATURE_MICROPHONE
         mic_init(display_i2c_bus());
+#endif
     }
     clock_from_rtc();
     net_set_time_sync_cb(clock_to_rtc);
@@ -620,14 +723,22 @@ void app_main(void)
         sensor_configure();
         voc_state_restore();
         if (sen66_start() != ESP_OK) {
-            ESP_LOGE(TAG, "no arranco la medicion");
+            ESP_LOGE(TAG, "measurement did not start");
             s_sensor_ok = false;
         }
     }
 
+    // Without microphones the noise page (bit 5) is hidden; keep at least
+    // the summary page if that leaves nothing.
+    uint8_t pages_mask = cfg->pages_mask;
+#if !FEATURE_MICROPHONE
+    pages_mask &= (uint8_t)~(1u << 5);
+    if (!pages_mask) pages_mask = 1;
+#endif
     const ui_config_t uicfg = {
         .page_dwell_s = cfg->page_dwell_s,
-        .pages_mask = cfg->pages_mask,
+        .pages_mask = pages_mask,
+        .show_idle_noise = FEATURE_MICROPHONE,
         .chart_span_min = cfg->chart_span_min,
         .brightness = cfg->brightness,
         .night_brightness = cfg->night_brightness,
@@ -644,24 +755,25 @@ void app_main(void)
     webcfg_set_co2_recal(recal_request, recal_status);
     webcfg_set_fan(fan_request);
     webcfg_set_fan_clean(fanclean_request);
+    webcfg_set_history(get_history_for_web);
     ha_mqtt_start();
 
     if (pmu_available()) {
         pmu_status_t b;
         if (pmu_read(&b) == ESP_OK) {
-            ESP_LOGI(TAG, "bateria: %s, %d%%, %u mV%s%s",
-                     b.present ? "presente" : "ausente", b.percent, b.millivolts,
-                     b.charging ? ", cargando" : "", b.vbus ? ", con USB" : "");
+            ESP_LOGI(TAG, "battery: %s, %d%%, %u mV%s%s",
+                     b.present ? "present" : "absent", b.percent, b.millivolts,
+                     b.charging ? ", charging" : "", b.vbus ? ", on USB" : "");
         }
         uint16_t in_ma = 0, chg_ma = 0;
         if (pmu_charge_limits(&in_ma, &chg_ma) == ESP_OK) {
-            ESP_LOGI(TAG, "limites: entrada USB %u mA, carga %u mA", in_ma, chg_ma);
+            ESP_LOGI(TAG, "limits: USB input %u mA, charge %u mA", in_ma, chg_ma);
         }
     }
 
     xTaskCreatePinnedToCore(sensor_task, "sen66", 4096, NULL, 5, NULL, 1);
 
-    ESP_LOGI(TAG, "arranque completo (heap interno libre: %u KB, PSRAM: %u KB)",
+    ESP_LOGI(TAG, "boot complete (free internal heap: %u KB, PSRAM: %u KB)",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 }

@@ -12,22 +12,22 @@
 #define SCR_H 466
 #define CHART_POINTS 60
 
-// Margen para que nada caiga en el borde curvo del panel redondo.
+// Margin so nothing falls on the curved edge of the round panel.
 #define EDGE 34
 
-// Diametro de los anillos grandes. Antes era 322 para dejar sitio arriba a
-// la hora y el estado de red; ahora esos van DENTRO del anillo, asi que el
-// arco puede irse casi al borde. 380 deja 43 px hasta el cristal.
+// Diameter of the large rings. It used to be 322 to leave room at the top for
+// the time and network status; now those go INSIDE the ring, so the arc can go
+// almost to the edge. 380 leaves 43 px to the glass.
 #define RING_D 380
 
-// Hueco util dentro del anillo: radio exterior menos el grosor del arco.
-// De aqui salen todas las coordenadas de las paginas.
+// Usable space inside the ring: outer radius minus the arc thickness. All page
+// coordinates derive from this.
 #define RING_INNER_R ((RING_D) / 2 - 22)
 
-// El ruido va AL FINAL para no mover los bits de pages_mask ya guardados.
+// Noise goes LAST so the bits of already-saved pages_mask values do not move.
 enum { PAGE_SUMMARY = 0, PAGE_CO2, PAGE_PM, PAGE_GAS, PAGE_CLIMATE, PAGE_NOISE };
 
-// Indicador circular reutilizable: arco de 270 grados + valor + unidad.
+// Reusable circular gauge: 270-degree arc + value + unit.
 typedef struct {
     lv_obj_t *arc;
     lv_obj_t *value;
@@ -45,10 +45,10 @@ static lv_obj_t *s_status_msg;
 static lv_obj_t *s_status_net;
 static lv_obj_t *s_status_bat;
 
-// Vista de reposo: al no tocar nada, la pantalla se atenua y muestra TODAS
-// las magnitudes de un vistazo. Es un panel aparte por encima del tileview,
-// no una pagina mas: asi no entra en el desplazamiento y al despertar se
-// vuelve exactamente a donde estabas.
+// Idle view: when nothing is touched, the screen dims and shows ALL the
+// quantities at a glance. It is a separate panel on top of the tileview, not
+// another page: that way it is not part of the swiping, and on wake you return
+// exactly to where you were.
 static lv_obj_t *s_idle_panel;
 static lv_obj_t *s_idle_val[AIR_METRIC_COUNT];
 static lv_obj_t *s_idle_level;
@@ -57,7 +57,7 @@ static lv_obj_t *s_idle_ip;
 static bool s_idle_shown;
 static lv_obj_t *s_dots[UI_PAGE_COUNT];
 
-// pagina -> columna del tileview (-1 si esa pagina esta oculta)
+// page -> tileview column (-1 if that page is hidden)
 static int s_page_col[UI_PAGE_COUNT];
 static int s_col_page[UI_PAGE_COUNT];
 static int s_cols;
@@ -87,10 +87,52 @@ static air_sample_t s_last;
 // ------------------------------------------------------------------ helpers
 static lv_color_t col(uint32_t rgb) { return lv_color_hex(rgb); }
 
+// ---- no-op filters for the 1 Hz refresh
+// LVGL invalidates (marks for redraw) an object every time its text or a
+// style is set, even to the value it already has. ui_update() sets every
+// label on every page once a second, so without these the panel redrew far
+// more than what changed. They only skip a call when the result would be
+// identical, so behaviour does not change.
+static bool same_color(lv_color_t a, lv_color_t b)
+{
+    return a.red == b.red && a.green == b.green && a.blue == b.blue;
+}
+
+static void label_text(lv_obj_t *l, const char *txt)
+{
+    if (!txt) { lv_label_set_text(l, NULL); return; } // NULL = LVGL's "refresh"
+    const char *cur = lv_label_get_text(l);
+    if (cur && strcmp(cur, txt) == 0) return;
+    lv_label_set_text(l, txt);
+}
+
+// Only for the MAIN part (selector 0), which is all the update code uses.
+static void text_color(lv_obj_t *o, lv_color_t c)
+{
+    if (same_color(lv_obj_get_style_text_color(o, LV_PART_MAIN), c)) return;
+    lv_obj_set_style_text_color(o, c, 0);
+}
+
+static void arc_color(lv_obj_t *arc, lv_color_t c)
+{
+    if (same_color(lv_obj_get_style_arc_color(arc, LV_PART_INDICATOR), c)) return;
+    lv_obj_set_style_arc_color(arc, c, LV_PART_INDICATOR);
+}
+
+// Charts are rebuilt from the history (60 points each, five charts), which
+// only gains a point once a minute. Refresh them when a new slot starts, and
+// at least every CHART_REFRESH_TICKS calls in case the current slot's
+// running average is part of the series.
+#define CHART_REFRESH_TICKS 10
+
 static void fmt_value(char *buf, size_t len, air_metric_t m, float v)
 {
     if (isnan(v)) { snprintf(buf, len, "--"); return; }
-    snprintf(buf, len, "%.*f", air_metric_decimals(m), v);
+    int dec = air_metric_decimals(m);
+    // From 100 up the decimal is noise (PM accuracy is +-5 ug/m3 +5 %) and it
+    // costs the width the unit now needs next to the number.
+    if (fabsf(v) >= 100.0f) dec = 0;
+    snprintf(buf, len, "%.*f", dec, v);
 }
 
 static lv_obj_t *plain(lv_obj_t *parent)
@@ -110,18 +152,43 @@ static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t co
     return l;
 }
 
-// Valor secundario: rotulo pequeno con la unidad arriba y la cifra sola
-// debajo. Separar unidad y numero deja la cifra mas grande en el mismo ancho,
-// que dentro de un anillo escasea.
+// Number with its unit beside it: the number in `font`, the unit smaller and
+// grey, bottoms aligned. A flex row sized to its content and centred at
+// (dx, dy), so the pair stays centred when the number changes width with no
+// realign by hand. Returns the number label; *row_out gets the row (to hide
+// or style the pair as one).
+static lv_obj_t *value_unit_create(lv_obj_t *parent, const lv_font_t *font,
+                                   const char *unit, int dx, int dy,
+                                   lv_obj_t **row_out)
+{
+    lv_obj_t *row = plain(parent);
+    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END,
+                          LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_column(row, 3, 0);
+    lv_obj_align(row, LV_ALIGN_CENTER, dx, dy);
+    lv_obj_t *num = make_label(row, font, 0xffffff);
+    lv_obj_t *u = make_label(row, &ui_font_14, 0x94a3b8);
+    lv_label_set_text(u, unit);
+    // the 14 px line sits a hair low against the bigger font's descender
+    lv_obj_set_style_pad_bottom(u, 1, 0);
+    if (row_out) *row_out = row;
+    return num;
+}
+
+// Secondary value: small label with the name on top and the number with its
+// unit
+// below (owner asked for units on every reading, 09-12-2026; before, the unit
+// sat in the name label or was missing).
 static void mini_create(lv_obj_t *parent, lv_obj_t **name, lv_obj_t **value,
-                        int dx, int dy, const lv_font_t *font_value)
+                        int dx, int dy, const lv_font_t *font_value,
+                        const char *unit, lv_obj_t **row_out)
 {
     *name = make_label(parent, &ui_font_14, 0x64748b);
     lv_obj_set_style_text_align(*name, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(*name, LV_ALIGN_CENTER, dx, dy);
-    *value = make_label(parent, font_value, 0xffffff);
-    lv_obj_set_style_text_align(*value, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(*value, LV_ALIGN_CENTER, dx, dy + 22);
+    *value = value_unit_create(parent, font_value, unit, dx, dy + 22, row_out);
 }
 
 static void gauge_create(gauge_t *g, lv_obj_t *parent, int size, int thickness,
@@ -131,15 +198,15 @@ static void gauge_create(gauge_t *g, lv_obj_t *parent, int size, int thickness,
     lv_obj_set_size(g->arc, size, size);
     lv_obj_center(g->arc);
     lv_arc_set_rotation(g->arc, 0);
-    lv_arc_set_bg_angles(g->arc, 135, 45); // 270 grados, hueco abajo
+    lv_arc_set_bg_angles(g->arc, 135, 45); // 270 degrees, gap at the bottom
     lv_arc_set_range(g->arc, 0, 1000);
     lv_arc_set_value(g->arc, 0);
     lv_obj_remove_style(g->arc, NULL, LV_PART_KNOB);
     lv_obj_remove_flag(g->arc, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_arc_width(g->arc, thickness, LV_PART_MAIN);
-    // El indicador, mas fino que la pista: asi un valor pequeno se lee como
-    // el arranque de un relleno dentro de una ranura y no como un pegote
-    // suelto, que es lo que pasaba con ambos al mismo grosor.
+    // The indicator, thinner than the track: that way a small value reads as
+    // the start of a fill inside a groove and not as a loose blob, which is
+    // what happened with both at the same thickness.
     lv_obj_set_style_arc_width(g->arc, thickness > 16 ? thickness - 8 : thickness - 4,
                                LV_PART_INDICATOR);
     lv_obj_set_style_arc_color(g->arc, col(0x1e293b), LV_PART_MAIN);
@@ -154,10 +221,12 @@ static void gauge_create(gauge_t *g, lv_obj_t *parent, int size, int thickness,
     lv_obj_align(g->caption, LV_ALIGN_CENTER, 0, -size / 2 + thickness + 22);
 }
 
-static void gauge_update(gauge_t *g, air_metric_t m, float v)
+// Returns true when the value text changed, so callers only re-position the
+// labels when their width may have changed.
+static bool gauge_update(gauge_t *g, air_metric_t m, float v)
 {
     const air_level_t lvl = air_level(m, v);
-    lv_obj_set_style_arc_color(g->arc, col(air_level_color(lvl)), LV_PART_INDICATOR);
+    arc_color(g->arc, col(air_level_color(lvl)));
 
     const float lo = air_gauge_min(m), hi = air_gauge_max(m);
     int32_t pos = 0;
@@ -171,11 +240,14 @@ static void gauge_update(gauge_t *g, air_metric_t m, float v)
 
     char buf[16];
     fmt_value(buf, sizeof(buf), m, v);
-    lv_label_set_text(g->value, buf);
-    lv_label_set_text(g->unit, air_metric_unit_ui(m));
-    lv_label_set_text(g->caption, i18n_metric(m));
-    // el valor cambia de anchura: realinear la unidad debajo
-    lv_obj_align_to(g->unit, g->value, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
+    const char *cur = lv_label_get_text(g->value);
+    const bool changed = !cur || strcmp(cur, buf) != 0;
+    label_text(g->value, buf);
+    label_text(g->unit, air_metric_unit_ui(m));
+    label_text(g->caption, i18n_metric(m));
+    // the value changes width: realign the unit below
+    if (changed) lv_obj_align_to(g->unit, g->value, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
+    return changed;
 }
 
 static void chart_create(lv_obj_t **out_chart, lv_chart_series_t **out_ser,
@@ -185,27 +257,27 @@ static void chart_create(lv_obj_t **out_chart, lv_chart_series_t **out_ser,
     lv_obj_set_size(c, w, h);
     lv_chart_set_type(c, LV_CHART_TYPE_LINE);
     lv_chart_set_point_count(c, CHART_POINTS);
-    lv_chart_set_div_line_count(c, 0, 0); // sin rejilla: la linea sola
+    lv_chart_set_div_line_count(c, 0, 0); // no grid: just the line
     lv_chart_set_update_mode(c, LV_CHART_UPDATE_MODE_SHIFT);
     lv_obj_set_style_bg_opa(c, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(c, 0, 0);
     lv_obj_set_style_pad_all(c, 0, 0);
     lv_obj_set_style_line_color(c, col(0x1e293b), LV_PART_MAIN);
     lv_obj_set_style_line_width(c, 2, LV_PART_ITEMS);
-    lv_obj_set_style_width(c, 0, LV_PART_INDICATOR);  // sin puntos
+    lv_obj_set_style_width(c, 0, LV_PART_INDICATOR);  // no points
     lv_obj_set_style_height(c, 0, LV_PART_INDICATOR);
     *out_ser = lv_chart_add_series(c, col(color), LV_CHART_AXIS_PRIMARY_Y);
     *out_chart = c;
 }
 
-// Segunda curva sobre la misma grafica, con su propia escala vertical: sirve
-// para superponer magnitudes de rango distinto (temperatura y humedad).
+// Second curve on the same chart, with its own vertical scale: used to overlay
+// quantities with different ranges (temperature and humidity).
 static lv_chart_series_t *chart_add_secondary(lv_obj_t *c, uint32_t color)
 {
     return lv_chart_add_series(c, col(color), LV_CHART_AXIS_SECONDARY_Y);
 }
 
-// Vuelca la ventana del historico en la serie, con huecos donde no hay dato.
+// Copies the history window into the series, with gaps where there is no data.
 static void chart_refresh_axis(lv_obj_t *chart, lv_chart_series_t *ser,
                                air_metric_t m, lv_chart_axis_t axis)
 {
@@ -220,13 +292,12 @@ static void chart_refresh_axis(lv_obj_t *chart, lv_chart_series_t *ser,
         lo = air_gauge_min(m);
         hi = air_gauge_max(m);
     }
-    // lv_chart trabaja con enteros: para las metricas con decimales (la
-    // temperatura se mueve en decimas) escalamos x10, o la curva sale
-    // escalonada.
+    // lv_chart works with integers: for metrics with decimals (temperature
+    // moves in tenths) we scale x10, or the curve comes out stepped.
     const float k = air_metric_decimals(m) ? 10.0f : 1.0f;
 
-    // margen del 10% y un minimo para que una linea plana no salga pegada
-    // al borde
+    // 10% margin and a minimum so a flat line does not end up stuck to the
+    // edge
     float pad = (hi - lo) * 0.1f;
     if (pad < 0.5f) pad = 0.5f;
     lv_chart_set_range(chart, axis,
@@ -245,18 +316,18 @@ static void chart_refresh(lv_obj_t *chart, lv_chart_series_t *ser, air_metric_t 
     chart_refresh_axis(chart, ser, m, LV_CHART_AXIS_PRIMARY_Y);
 }
 
-// -------------------------------------------------------------------- paginas
+// -------------------------------------------------------------------- pages
 static void build_summary(lv_obj_t *tile)
 {
     gauge_create(&s_g_summary, tile, RING_D, 22,
                  &ui_font_28, &ui_font_16);
-    // en el resumen el centro lleva texto, no numero
+    // on the summary the centre holds text, not a number
     lv_obj_add_flag(s_g_summary.value, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_g_summary.unit, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_g_summary.caption, LV_OBJ_FLAG_HIDDEN);
-    // Este anillo no mide: es el semaforo y se pinta entero. Devolvemos al
-    // indicador el grosor de la pista, o al llenarlo asoma el fondo por fuera
-    // y parece un fallo de dibujo.
+    // This ring does not measure: it is the traffic light and is painted full.
+    // We give the indicator back the track's thickness, or when full the
+    // background shows around the outside and looks like a drawing glitch.
     lv_obj_set_style_arc_width(s_g_summary.arc, 22, LV_PART_INDICATOR);
 
     s_sum_center = make_label(tile, &ui_font_28, 0xffffff);
@@ -264,23 +335,24 @@ static void build_summary(lv_obj_t *tile)
     s_sum_sub = make_label(tile, &ui_font_16, 0x94a3b8);
     lv_obj_align(s_sum_sub, LV_ALIGN_CENTER, 0, -32);
 
-    // Rejilla 2x2 de secundarios. Con el anillo a 380 el hueco libre tiene
-    // radio 168 y a y=+101 quedan 134 px a cada lado, sitio de sobra para
-    // separarlos mas que antes.
+    // 2x2 grid of secondary values. With the ring at 380 the free space has
+    // radius 168, and at y=+101 there are 134 px each side, plenty of room to
+    // spread them further apart than before.
     static const int dx[4] = {-74, 74, -74, 74};
     static const int dy[4] = {8, 8, 68, 68};
+    static const air_metric_t m[4] = {AIR_CO2, AIR_PM25, AIR_TEMP, AIR_HUM};
     for (int i = 0; i < 4; i++) {
         mini_create(tile, &s_sum_name[i], &s_sum_val[i], dx[i], dy[i],
-                    &ui_font_22);
+                    &ui_font_22, air_metric_unit_ui(m[i]), NULL);
     }
 }
 
 static void build_co2(lv_obj_t *tile)
 {
-    // La grafica va PRIMERO para quedar por debajo de todo lo demas: cruza la
-    // pantalla de lado a lado y el anillo y el numero se pintan encima. El
-    // anillo la tapa donde la cruza, asi que la linea parece pasar por debajo
-    // y salir por los dos bordes.
+    // The chart goes FIRST so it sits below everything else: it crosses the
+    // screen edge to edge and the ring and number are painted on top. The ring
+    // covers it where it crosses, so the line seems to pass underneath and
+    // come out at both edges.
     chart_create(&s_co2_chart, &s_co2_ser, tile, 430, 90, 0x38bdf8);
     lv_obj_align(s_co2_chart, LV_ALIGN_CENTER, 0, 100);
 
@@ -293,22 +365,22 @@ static void build_co2(lv_obj_t *tile)
     lv_obj_align(s_co2_level, LV_ALIGN_CENTER, 0, 26);
 }
 
-// Turquesa: los otros colores de serie ya estan cogidos (CO2 azul, VOC
-// violeta, NOx celeste, ruido ambar).
+// Teal: the other series colours are already taken (CO2 blue, VOC violet, NOx
+// light blue, noise amber).
 #define PM_COL 0x2dd4bf
 
 static void build_pm(lv_obj_t *tile)
 {
-    // La grafica, PRIMERO y a sangre, para que quede por debajo del anillo.
-    // Solo la PM2.5: es la que manda en esta pagina y la que importa para
-    // salud; cuatro curvas casi identicas no dirian nada.
+    // The chart FIRST and full-bleed, so it sits below the ring. Only PM2.5:
+    // it is the one that drives this page and the one that matters for health;
+    // four nearly identical curves would say nothing.
     chart_create(&s_pm_chart, &s_pm_ser, tile, 430, 90, PM_COL);
     lv_obj_align(s_pm_chart, LV_ALIGN_CENTER, 0, 100);
 
-    // Misma gramatica visual que el CO2: anillo y cifra grande. Antes eran
-    // cuatro barras identicas en letra de 16 px, sin jerarquia y dejando
-    // vacio el tercio inferior. La PM2.5 es la que importa para salud, asi
-    // que se lleva el centro y las otras tres acompanan.
+    // Same visual grammar as CO2: ring and big number. They used to be four
+    // identical bars in 16 px text, with no hierarchy and leaving the bottom
+    // third empty. PM2.5 is the one that matters for health, so it takes the
+    // centre and the other three accompany it.
     gauge_create(&s_g_pm, tile, RING_D, 22,
                  &ui_font_48, &ui_font_16);
     lv_obj_align(s_g_pm.value, LV_ALIGN_CENTER, 0, -48);
@@ -318,14 +390,17 @@ static void build_pm(lv_obj_t *tile)
     lv_obj_align(s_pm_level, LV_ALIGN_CENTER, 0, 22);
 
     static const int dx[3] = {-95, 0, 95};
+    static const air_metric_t pm_other[3] = {AIR_PM1, AIR_PM4, AIR_PM10};
     for (int i = 0; i < 3; i++) {
+        lv_obj_t *row;
         mini_create(tile, &s_pm_name[i], &s_pm_val[i], dx[i], 64,
-                    &ui_font_22);
-        // Las tres cifras caen DENTRO de la banda de la grafica (+55..+145),
-        // asi que sin esto la curva las tacharia. Fondo opaco del color de la
-        // pantalla y la linea pasa por detras y asoma por los huecos, igual
-        // que hace el aviso de la pagina de gases.
-        for (lv_obj_t *o = s_pm_name[i]; o; o = (o == s_pm_name[i]) ? s_pm_val[i] : NULL) {
+                    &ui_font_22, air_metric_unit_ui(pm_other[i]), &row);
+        // The three numbers fall INSIDE the chart band (+55..+145), so without
+        // this the curve would strike through them. Opaque background in the
+        // screen colour, and the line passes behind and peeks through the
+        // gaps, as the gases page notice does.
+        // (the row carries number and unit, so it gets the background)
+        for (lv_obj_t *o = s_pm_name[i]; o; o = (o == s_pm_name[i]) ? row : NULL) {
             lv_obj_set_style_bg_color(o, col(0x000000), 0);
             lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
             lv_obj_set_style_pad_hor(o, 5, 0);
@@ -333,18 +408,19 @@ static void build_pm(lv_obj_t *tile)
     }
 }
 
-// Un solo sitio para cada color: la linea de la grafica y el rotulo de su
-// esfera son la misma magnitud, y con dos literales sueltos acaban separandose
-// en cuanto alguien retoque uno.
+// A single place for each colour: the chart line and its dial's label are the
+// same quantity, and with two loose literals they drift apart as soon as
+// someone tweaks one.
 #define GAS_COL_VOC 0xa78bfa
 #define GAS_COL_NOX 0x38bdf8
 
 static void build_gas(lv_obj_t *tile)
 {
-    // Misma gramatica que CO2 y clima: la grafica va PRIMERO, a sangre y por
-    // debajo de las dos esferas, en banda inferior (y~+100) para no cruzar
-    // las cifras. VOC en el eje primario, NOx en el secundario: comparten
-    // dibujo pero no escala, igual que temperatura/humedad en clima.
+    // Same grammar as CO2 and climate: the chart goes FIRST, full-bleed and
+    // below the two dials, in the lower band (y~+100) so it does not cross the
+    // numbers. VOC on the primary axis, NOx on the secondary: they share the
+    // drawing but not the scale, like temperature/humidity on the climate
+    // page.
     chart_create(&s_gas_chart, &s_gas_ser_voc, tile, 430, 90, GAS_COL_VOC);
     s_gas_ser_nox = chart_add_secondary(s_gas_chart, GAS_COL_NOX);
     lv_obj_align(s_gas_chart, LV_ALIGN_CENTER, 0, 100);
@@ -353,16 +429,16 @@ static void build_gas(lv_obj_t *tile)
     lv_label_set_text(title, T(STR_PAGE_GASES));
     lv_obj_align(title, LV_ALIGN_CENTER, 0, -96);
 
-    // Dos esferas de 168 centradas en x=+-88: la esquina exterior queda a 194
-    // px del centro de pantalla, dentro de los ~199 utiles. Con 176 se salian.
+    // Two 168 dials centred at x=+-88: the outer corner sits 194 px from the
+    // screen centre, within the ~199 usable. At 176 they went outside.
     lv_obj_t *left = plain(tile);
     lv_obj_set_size(left, 176, 176);
     lv_obj_align(left, LV_ALIGN_CENTER, -88, 14);
     gauge_create(&s_g_voc, left, 168, 16, &ui_font_48, &ui_font_14);
-    // Rotulo y numero, del color de su curva: en esta pagina hay dos esferas
-    // y dos lineas, y hace falta saber cual va con cual. El ARCO se queda con
-    // el color del nivel (verde/ambar/rojo): es el semaforo que hablan todas
-    // las paginas, y cambiarlo aqui por un color fijo lo perderia.
+    // Label and number in the colour of their curve: this page has two dials
+    // and two lines, and you need to know which goes with which. The ARC keeps
+    // the level colour (green/amber/red): it is the traffic light every page
+    // speaks, and changing it to a fixed colour here would lose that.
     lv_obj_set_style_text_color(s_g_voc.caption, col(GAS_COL_VOC), 0);
     lv_obj_set_style_text_color(s_g_voc.value, col(GAS_COL_VOC), 0);
 
@@ -375,13 +451,13 @@ static void build_gas(lv_obj_t *tile)
 
     lv_obj_t *hint = make_label(tile, &ui_font_14, 0x64748b);
     lv_label_set_text(hint, T(STR_GAS_HINT));
-    // A +134 el aviso se solapaba con el indicador de bateria, que vive a
-    // +148. Subirlo 16 px los separa.
+    // At +134 the notice overlapped the battery indicator, which lives at
+    // +148. Moving it up 16 px separates them.
     lv_obj_align(hint, LV_ALIGN_CENTER, 0, 118);
-    // Pero a +118 el aviso cae DENTRO de la banda de la grafica (+55..+145) y
-    // la linea lo tachaba de lado a lado: es la unica pagina con grafica que
-    // lleva texto ahi. Fondo opaco del color de la pantalla para que la curva
-    // pase por detras, la misma solucion que ya aplica el anillo en CO2.
+    // But at +118 the notice falls INSIDE the chart band (+55..+145) and the
+    // line struck through it edge to edge: it is the only page with a chart
+    // that has text there. Opaque background in the screen colour so the curve
+    // passes behind, the same fix the ring already applies on CO2.
     lv_obj_set_style_bg_color(hint, col(0x000000), 0);
     lv_obj_set_style_bg_opa(hint, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_hor(hint, 6, 0);
@@ -393,51 +469,57 @@ static void build_climate(lv_obj_t *tile)
     lv_label_set_text(title, T(STR_PAGE_CLIMATE));
     lv_obj_align(title, LV_ALIGN_CENTER, 0, -96);
 
-    // Las dos cifras al mismo tamano: la humedad tambien es un dato, no un
-    // pie de foto. Cada una del color de su curva, que asi la grafica se
-    // explica sola y no hace falta leyenda.
-    // Lado a lado en vez de apiladas: deja sitio abajo para que la curva
-    // ocupe todo el ancho, que es el efecto que se buscaba.
+    // Both numbers the same size: humidity is data too, not a caption. Each in
+    // the colour of its curve, so the chart explains itself and needs no
+    // legend. Side by side instead of stacked: leaves room below for the curve
+    // to use the full width, which was the effect wanted.
     s_cl_temp = make_label(tile, &ui_font_48, 0xf59e0b);
     lv_obj_align(s_cl_temp, LV_ALIGN_CENTER, -88, -40);
     s_cl_hum = make_label(tile, &ui_font_48, 0x38bdf8);
     lv_obj_align(s_cl_hum, LV_ALIGN_CENTER, 88, -40);
 
-    // Sin anillo esta pagina puede permitirse una grafica ancha. Las dos
-    // curvas comparten dibujo pero no escala: la humedad va al eje secundario
-    // porque se mueve por el 50 % y la temperatura por los 25 grados.
+    // Without a ring this page can afford a wide chart. The two curves share
+    // the drawing but not the scale: humidity goes on the secondary axis
+    // because it moves around 50 % and temperature around 25 degrees.
     chart_create(&s_cl_chart, &s_cl_ser, tile, 430, 110, 0xf59e0b);
     s_cl_ser_hum = chart_add_secondary(s_cl_chart, 0x38bdf8);
     lv_obj_align(s_cl_chart, LV_ALIGN_CENTER, 0, 70);
 }
 
-// ------------------------------------------------------------------ estado
-// Las nueve magnitudes en rejilla 3x3, con el veredicto arriba. A y=+123, que
-// es lo mas bajo que llega el texto, el cristal deja 156 px a cada lado: de
-// ahi las columnas a +-112.
+// ------------------------------------------------------------------ status
+// The nine quantities in a 3x3 grid, with the verdict on top. At y=+123, which
+// is the lowest the text goes, the glass leaves 156 px each side: hence the
+// columns at +-112.
 static void build_idle(lv_obj_t *scr)
 {
     s_idle_panel = plain(scr);
     lv_obj_set_size(s_idle_panel, SCR_W, SCR_H);
     lv_obj_center(s_idle_panel);
     lv_obj_add_flag(s_idle_panel, LV_OBJ_FLAG_HIDDEN);
-    // Que no capture toques: el gesto tiene que llegar igual para despertar.
+    // Do not capture touches: the gesture still has to arrive to wake it.
     lv_obj_remove_flag(s_idle_panel, LV_OBJ_FLAG_CLICKABLE);
 
     s_idle_level = make_label(s_idle_panel, &ui_font_28, 0xffffff);
     lv_obj_align(s_idle_level, LV_ALIGN_CENTER, 0, -92);
 
-    // El ruido va aparte, bajo el semaforo, y NO en la rejilla: no es calidad
-    // del aire y no cuenta para el nivel global. Ademas mete una decima fila
-    // que chocaria con el indicador de bateria (y = +148).
+    // Noise goes separately, under the traffic light, and NOT in the grid: it
+    // is not air quality and does not count towards the overall level. It
+    // would also add a tenth row that would collide with the battery indicator
+    // (y = +148).
     s_idle_noise_name = make_label(s_idle_panel, &ui_font_14, 0x64748b);
     lv_obj_align(s_idle_noise_name, LV_ALIGN_CENTER, -30, -64);
-    s_idle_val[AIR_NOISE] = make_label(s_idle_panel, &ui_font_16, 0xffffff);
-    lv_obj_align(s_idle_val[AIR_NOISE], LV_ALIGN_CENTER, 26, -64);
+    lv_obj_t *noise_row;
+    s_idle_val[AIR_NOISE] = value_unit_create(s_idle_panel, &ui_font_16,
+                                              air_metric_unit_ui(AIR_NOISE),
+                                              30, -64, &noise_row);
+    if (!s_cfg.show_idle_noise) {
+        lv_obj_add_flag(s_idle_noise_name, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(noise_row, LV_OBJ_FLAG_HIDDEN);
+    }
 
-    // La IP, abajo del todo: es la vista que se mira cuando quieres datos, y
-    // sin esto hay que ir al router para dar con el panel web. Encima del
-    // indicador de bateria (+148), que vive en la chrome.
+    // The IP, at the very bottom: this is the view you look at when you want
+    // data, and without it you have to go to the router to find the web panel.
+    // Above the battery indicator (+148), which lives in the chrome.
     s_idle_ip = make_label(s_idle_panel, &ui_font_14, 0x475569);
     lv_obj_set_style_text_align(s_idle_ip, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_idle_ip, LV_ALIGN_CENTER, 0, 126);
@@ -449,22 +531,24 @@ static void build_idle(lv_obj_t *scr)
     };
     for (int i = 0; i < 9; i++) {
         const int dx = (i % 3 - 1) * 112;
-        // Filas cada 64 px, no 72: con 72 la ultima chocaba con el indicador
-        // de bateria, que vive a y=+148.
+        // Rows every 64 px, not 72: with 72 the last one collided with the
+        // battery indicator, which lives at y=+148.
         const int dy = -40 + (i / 3) * 64;
         lv_obj_t *name = make_label(s_idle_panel, &ui_font_14, 0x64748b);
         lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_text(name, i18n_metric(orden[i]));
         lv_obj_align(name, LV_ALIGN_CENTER, dx, dy);
 
-        s_idle_val[orden[i]] = make_label(s_idle_panel, &ui_font_22, 0xffffff);
-        lv_obj_set_style_text_align(s_idle_val[orden[i]], LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_align(s_idle_val[orden[i]], LV_ALIGN_CENTER, dx, dy + 24);
+        // number with its unit; widest case "999 ug/m3" is ~86 px against
+        // 112 px between columns
+        s_idle_val[orden[i]] = value_unit_create(s_idle_panel, &ui_font_22,
+                                                 air_metric_unit_ui(orden[i]),
+                                                 dx, dy + 24, NULL);
     }
 }
 
-// Misma receta que la pagina de CO2: grafica a sangre por debajo, anillo
-// encima. En ambar, que es el color que ya usan los avisos.
+// Same recipe as the CO2 page: full-bleed chart underneath, ring on top. In
+// amber, which is the colour the alerts already use.
 static void build_noise(lv_obj_t *tile)
 {
     chart_create(&s_noise_chart, &s_noise_ser, tile, 430, 90, 0xfacc15);
@@ -480,16 +564,16 @@ static void build_noise(lv_obj_t *tile)
 
 static void build_chrome(lv_obj_t *scr)
 {
-    // Hora y estado de red DENTRO del anillo, no encima: es lo que permite
-    // que el arco crezca hasta el borde sin que el texto caiga sobre el color.
+    // Time and network status INSIDE the ring, not above it: this is what lets
+    // the arc grow to the edge without the text landing on the colour.
     s_status_time = make_label(scr, &ui_font_16, 0xe2e8f0);
     lv_obj_align(s_status_time, LV_ALIGN_CENTER, 0, -146);
 
     s_status_net = make_label(scr, &ui_font_14, 0x475569);
     lv_obj_align(s_status_net, LV_ALIGN_CENTER, 0, -124);
 
-    // La bateria va abajo, en el hueco que el anillo deja libre: ahi no
-    // estorba a ninguna pagina y se ve de un vistazo.
+    // The battery goes at the bottom, in the gap the ring leaves free: there
+    // it does not get in the way of any page and can be seen at a glance.
     s_status_bat = make_label(scr, &ui_font_16, 0x94a3b8);
     lv_obj_align(s_status_bat, LV_ALIGN_CENTER, 0, 148);
 
@@ -550,7 +634,7 @@ void ui_init(air_history_t *hist, const ui_config_t *cfg,
     s_set_brightness = set_brightness;
     air_sample_clear(&s_last);
 
-    ui_fonts_init(); // copias de las Montserrat con la reserva alemana
+    ui_fonts_init(); // copies of the Montserrat fonts with the German fallback
 
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, col(0x000000), 0);
@@ -564,8 +648,8 @@ void ui_init(air_history_t *hist, const ui_config_t *cfg,
     lv_obj_set_scrollbar_mode(s_tv, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_event_cb(s_tv, on_tile_change, LV_EVENT_VALUE_CHANGED, NULL);
 
-    // Solo se crean las paginas habilitadas, en su orden natural. Cambiar la
-    // mascara requiere reiniciar (el servidor web reinicia al guardar).
+    // Only enabled pages are created, in their natural order. Changing the
+    // mask requires a restart (the web server restarts on save).
     s_cols = 0;
     for (int p = 0; p < UI_PAGE_COUNT; p++) {
         s_page_col[p] = -1;
@@ -585,7 +669,7 @@ void ui_init(air_history_t *hist, const ui_config_t *cfg,
         s_col_page[s_cols] = p;
         s_cols++;
     }
-    if (s_cols == 0) { // mascara vacia: al menos el resumen
+    if (s_cols == 0) { // empty mask: at least the summary
         lv_obj_t *tile = lv_tileview_add_tile(s_tv, 0, 0, LV_DIR_HOR);
         build_summary(tile);
         s_page_col[PAGE_SUMMARY] = 0;
@@ -605,17 +689,27 @@ void ui_update(const air_sample_t *s)
     s_last = *s;
     char buf[48], buf2[16];
 
+    // See CHART_REFRESH_TICKS.
+    static int64_t chart_slot = INT64_MIN;
+    static uint8_t chart_ticks;
+    bool charts = false;
+    if (s_hist && (s_hist->cur_slot != chart_slot || ++chart_ticks >= CHART_REFRESH_TICKS)) {
+        chart_slot = s_hist->cur_slot;
+        chart_ticks = 0;
+        charts = true;
+    }
+
     if (s_idle_panel) {
         const air_level_t glob = air_overall(s);
-        lv_label_set_text(s_idle_level, i18n_level(glob));
-        if (s_idle_noise_name) lv_label_set_text(s_idle_noise_name, i18n_metric(AIR_NOISE));
-        lv_obj_set_style_text_color(s_idle_level, col(air_level_color(glob)), 0);
+        label_text(s_idle_level, i18n_level(glob));
+        if (s_idle_noise_name) label_text(s_idle_noise_name, i18n_metric(AIR_NOISE));
+        text_color(s_idle_level, col(air_level_color(glob)));
         for (int m = 0; m < AIR_METRIC_COUNT; m++) {
             if (!s_idle_val[m]) continue;
             fmt_value(buf2, sizeof(buf2), (air_metric_t)m, s->v[m]);
-            lv_label_set_text(s_idle_val[m], buf2);
-            lv_obj_set_style_text_color(s_idle_val[m],
-                col(air_level_color(air_level((air_metric_t)m, s->v[m]))), 0);
+            label_text(s_idle_val[m], buf2);
+            text_color(s_idle_val[m],
+                col(air_level_color(air_level((air_metric_t)m, s->v[m]))));
         }
     }
 
@@ -625,94 +719,100 @@ void ui_update(const air_sample_t *s)
         case PAGE_SUMMARY: {
             const air_level_t lvl = air_overall(s);
             const air_metric_t drv = air_overall_driver(s);
-            lv_obj_set_style_arc_color(s_g_summary.arc, col(air_level_color(lvl)),
-                                       LV_PART_INDICATOR);
-            // El anillo del resumen no mide nada: es el semaforo. Se pinta
-            // entero del color del nivel (vacio solo mientras no hay datos).
+            arc_color(s_g_summary.arc, col(air_level_color(lvl)));
+            // The summary ring measures nothing: it is the traffic light. It
+            // is painted fully in the level colour (empty only while there is
+            // no data).
             lv_arc_set_value(s_g_summary.arc, lvl == AIR_LVL_UNKNOWN ? 0 : 1000);
-            lv_label_set_text(s_sum_center, i18n_level(lvl));
-            lv_obj_set_style_text_color(s_sum_center, col(air_level_color(lvl)), 0);
+            label_text(s_sum_center, i18n_level(lvl));
+            text_color(s_sum_center, col(air_level_color(lvl)));
             if (lvl == AIR_LVL_UNKNOWN) {
-                lv_label_set_text(s_sum_sub, T(STR_WAITING));
+                label_text(s_sum_sub, T(STR_WAITING));
             } else if (lvl == AIR_LVL_GOOD) {
-                lv_label_set_text(s_sum_sub, T(STR_ALL_OK));
+                label_text(s_sum_sub, T(STR_ALL_OK));
             } else {
                 snprintf(buf, sizeof(buf), T(STR_DRIVEN_BY), i18n_metric(drv));
-                lv_label_set_text(s_sum_sub, buf);
+                label_text(s_sum_sub, buf);
             }
             static const air_metric_t mini[4] = {AIR_CO2, AIR_PM25, AIR_TEMP, AIR_HUM};
-            // Rotulos abreviados a proposito: "Temperatura" no cabe a 62 px
-            // del eje sin salirse del hueco del anillo.
+            // Labels deliberately abbreviated: "Temperature" does not fit 62
+            // px from the axis without spilling out of the ring's space.
             for (int i = 0; i < 4; i++) {
-                // rotulo + unidad: la cifra va sola debajo y asi cabe mas grande
+                // name on top; the unit now sits next to the number
                 const char *rot = (mini[i] == AIR_TEMP) ? T(STR_LBL_TEMP)
                                 : (mini[i] == AIR_HUM)  ? T(STR_LBL_HUM)
                                                         : i18n_metric(mini[i]);
-                snprintf(buf, sizeof(buf), "%s %s", rot, air_metric_unit_ui(mini[i]));
-                lv_label_set_text(s_sum_name[i], buf);
+                label_text(s_sum_name[i], rot);
                 fmt_value(buf2, sizeof(buf2), mini[i], s->v[mini[i]]);
-                lv_label_set_text(s_sum_val[i], buf2);
-                lv_obj_set_style_text_color(s_sum_val[i],
-                    col(air_level_color(air_level(mini[i], s->v[mini[i]]))), 0);
+                label_text(s_sum_val[i], buf2);
+                text_color(s_sum_val[i],
+                    col(air_level_color(air_level(mini[i], s->v[mini[i]]))));
             }
             break;
         }
         case PAGE_CO2: {
-            gauge_update(&s_g_co2, AIR_CO2, s->v[AIR_CO2]);
-            lv_obj_align(s_g_co2.value, LV_ALIGN_CENTER, 0, -44);
-            lv_obj_align_to(s_g_co2.unit, s_g_co2.value, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
+            if (gauge_update(&s_g_co2, AIR_CO2, s->v[AIR_CO2])) {
+                lv_obj_align(s_g_co2.value, LV_ALIGN_CENTER, 0, -44);
+                lv_obj_align_to(s_g_co2.unit, s_g_co2.value, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
+            }
             const air_level_t lvl = air_level(AIR_CO2, s->v[AIR_CO2]);
-            lv_label_set_text(s_co2_level, i18n_level(lvl));
-            lv_obj_set_style_text_color(s_co2_level, col(air_level_color(lvl)), 0);
-            chart_refresh(s_co2_chart, s_co2_ser, AIR_CO2);
+            label_text(s_co2_level, i18n_level(lvl));
+            text_color(s_co2_level, col(air_level_color(lvl)));
+            if (charts) chart_refresh(s_co2_chart, s_co2_ser, AIR_CO2);
             break;
         }
         case PAGE_NOISE: {
-            gauge_update(&s_g_noise, AIR_NOISE, s->v[AIR_NOISE]);
-            lv_obj_align(s_g_noise.value, LV_ALIGN_CENTER, 0, -44);
-            lv_obj_align_to(s_g_noise.unit, s_g_noise.value, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
+            if (gauge_update(&s_g_noise, AIR_NOISE, s->v[AIR_NOISE])) {
+                lv_obj_align(s_g_noise.value, LV_ALIGN_CENTER, 0, -44);
+                lv_obj_align_to(s_g_noise.unit, s_g_noise.value, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
+            }
             const air_level_t lvl = air_level(AIR_NOISE, s->v[AIR_NOISE]);
-            lv_label_set_text(s_noise_level, i18n_level(lvl));
-            lv_obj_set_style_text_color(s_noise_level, col(air_level_color(lvl)), 0);
-            chart_refresh(s_noise_chart, s_noise_ser, AIR_NOISE);
+            label_text(s_noise_level, i18n_level(lvl));
+            text_color(s_noise_level, col(air_level_color(lvl)));
+            if (charts) chart_refresh(s_noise_chart, s_noise_ser, AIR_NOISE);
             break;
         }
         case PAGE_PM: {
-            gauge_update(&s_g_pm, AIR_PM25, s->v[AIR_PM25]);
-            lv_obj_align(s_g_pm.value, LV_ALIGN_CENTER, 0, -48);
-            lv_obj_align_to(s_g_pm.unit, s_g_pm.value, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
+            if (gauge_update(&s_g_pm, AIR_PM25, s->v[AIR_PM25])) {
+                lv_obj_align(s_g_pm.value, LV_ALIGN_CENTER, 0, -48);
+                lv_obj_align_to(s_g_pm.unit, s_g_pm.value, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
+            }
             const air_level_t lvl = air_level(AIR_PM25, s->v[AIR_PM25]);
-            lv_label_set_text(s_pm_level, i18n_level(lvl));
-            lv_obj_set_style_text_color(s_pm_level, col(air_level_color(lvl)), 0);
+            label_text(s_pm_level, i18n_level(lvl));
+            text_color(s_pm_level, col(air_level_color(lvl)));
 
-            chart_refresh(s_pm_chart, s_pm_ser, AIR_PM25);
+            if (charts) chart_refresh(s_pm_chart, s_pm_ser, AIR_PM25);
 
             static const air_metric_t otras[3] = {AIR_PM1, AIR_PM4, AIR_PM10};
             for (int i = 0; i < 3; i++) {
                 const float v = s->v[otras[i]];
-                lv_label_set_text(s_pm_name[i], i18n_metric(otras[i]));
+                label_text(s_pm_name[i], i18n_metric(otras[i]));
                 fmt_value(buf2, sizeof(buf2), otras[i], v);
-                lv_label_set_text(s_pm_val[i], buf2);
-                lv_obj_set_style_text_color(s_pm_val[i],
-                    col(air_level_color(air_level(otras[i], v))), 0);
+                label_text(s_pm_val[i], buf2);
+                text_color(s_pm_val[i],
+                    col(air_level_color(air_level(otras[i], v))));
             }
             break;
         }
         case PAGE_GAS:
             gauge_update(&s_g_voc, AIR_VOC, s->v[AIR_VOC]);
             gauge_update(&s_g_nox, AIR_NOX, s->v[AIR_NOX]);
-            chart_refresh_axis(s_gas_chart, s_gas_ser_voc, AIR_VOC, LV_CHART_AXIS_PRIMARY_Y);
-            chart_refresh_axis(s_gas_chart, s_gas_ser_nox, AIR_NOX, LV_CHART_AXIS_SECONDARY_Y);
+            if (charts) {
+                chart_refresh_axis(s_gas_chart, s_gas_ser_voc, AIR_VOC, LV_CHART_AXIS_PRIMARY_Y);
+                chart_refresh_axis(s_gas_chart, s_gas_ser_nox, AIR_NOX, LV_CHART_AXIS_SECONDARY_Y);
+            }
             break;
         case PAGE_CLIMATE: {
             fmt_value(buf2, sizeof(buf2), AIR_TEMP, s->v[AIR_TEMP]);
             snprintf(buf, sizeof(buf), "%s C", buf2);
-            lv_label_set_text(s_cl_temp, buf);
+            label_text(s_cl_temp, buf);
             fmt_value(buf2, sizeof(buf2), AIR_HUM, s->v[AIR_HUM]);
             snprintf(buf, sizeof(buf), "%s %%", buf2);
-            lv_label_set_text(s_cl_hum, buf);
-            chart_refresh_axis(s_cl_chart, s_cl_ser, AIR_TEMP, LV_CHART_AXIS_PRIMARY_Y);
-            chart_refresh_axis(s_cl_chart, s_cl_ser_hum, AIR_HUM, LV_CHART_AXIS_SECONDARY_Y);
+            label_text(s_cl_hum, buf);
+            if (charts) {
+                chart_refresh_axis(s_cl_chart, s_cl_ser, AIR_TEMP, LV_CHART_AXIS_PRIMARY_Y);
+                chart_refresh_axis(s_cl_chart, s_cl_ser_hum, AIR_HUM, LV_CHART_AXIS_SECONDARY_Y);
+            }
             break;
         }
         default: break;
@@ -721,41 +821,52 @@ void ui_update(const air_sample_t *s)
 }
 
 void ui_set_status(const char *time_str, bool wifi, bool mqtt, const char *msg,
-                   int bat_pct, bool charging)
+                   int bat_pct, bool charging, bool usb)
 {
     if (!s_status_time) return;
-    lv_label_set_text(s_status_time, time_str ? time_str : "");
+    label_text(s_status_time, time_str ? time_str : "");
 
     char net[32];
     snprintf(net, sizeof(net), "%s%s%s",
              wifi ? "wifi" : T(STR_NO_WIFI),
              (wifi && mqtt) ? " + " : "",
              (wifi && mqtt) ? "mqtt" : "");
-    lv_label_set_text(s_status_net, net);
-    lv_obj_set_style_text_color(s_status_net, col(wifi ? (mqtt ? 0x22c55e : 0x94a3b8)
-                                                      : 0x64748b), 0);
+    label_text(s_status_net, net);
+    text_color(s_status_net, col(wifi ? (mqtt ? 0x22c55e : 0x94a3b8) : 0x64748b));
 
-    lv_label_set_text(s_status_msg, msg ? msg : "");
+    label_text(s_status_msg, msg ? msg : "");
 
+    // Power indicator. LV_SYMBOL_USB is also a glyph from LVGL's fonts.
     if (bat_pct < 0) {
-        lv_label_set_text(s_status_bat, "");
+        // No battery: show a plug when USB powers the device (always true
+        // without a battery, unless the PMU cannot be read).
+        label_text(s_status_bat, usb ? LV_SYMBOL_USB : "");
+        text_color(s_status_bat, col(0x94a3b8));
     } else {
-        // Los simbolos de bateria son glifos de las propias fuentes de LVGL,
-        // asi que no rompen la regla de solo-ASCII de los textos.
-        const char *icono = charging      ? LV_SYMBOL_CHARGE
-                          : bat_pct >= 80 ? LV_SYMBOL_BATTERY_FULL
+        // The battery symbols are glyphs from LVGL's own fonts, so they do not
+        // break the ASCII-only rule for text.
+        const char *level = bat_pct >= 80 ? LV_SYMBOL_BATTERY_FULL
                           : bat_pct >= 55 ? LV_SYMBOL_BATTERY_3
                           : bat_pct >= 30 ? LV_SYMBOL_BATTERY_2
                           : bat_pct >= 12 ? LV_SYMBOL_BATTERY_1
                                           : LV_SYMBOL_BATTERY_EMPTY;
-        char buf[24];
-        snprintf(buf, sizeof(buf), "%s %d%%", icono, bat_pct);
-        lv_label_set_text(s_status_bat, buf);
+        // On battery: level icon and percentage. Plugged in: level icon plus
+        // a lightning bolt (charging) or a plug (full, or charging paused)
+        // INSTEAD of the percentage, so plugged in and on battery are told
+        // apart at a glance (owner's choice, fork.3).
+        char buf[32];
+        if (usb || charging) {
+            snprintf(buf, sizeof(buf), "%s %s", level, charging ? LV_SYMBOL_CHARGE : LV_SYMBOL_USB);
+        } else {
+            snprintf(buf, sizeof(buf), "%s %d%%", level, bat_pct);
+        }
+        label_text(s_status_bat, buf);
         const uint32_t color = charging     ? 0x22c55e
+                             : usb          ? 0x94a3b8
                              : bat_pct < 12 ? 0xef4444
                              : bat_pct < 30 ? 0xf97316
                                             : 0x94a3b8;
-        lv_obj_set_style_text_color(s_status_bat, col(color), 0);
+        text_color(s_status_bat, col(color));
     }
 }
 
@@ -763,9 +874,10 @@ void ui_set_on_battery(bool on_battery)
 {
     if (on_battery == s_on_battery) return;
     s_on_battery = on_battery;
-    // Al ENCHUFAR se enciende: acabas de acercarte al aparato y quieres verlo.
-    // Al desenchufar NO, que es justo cuando hay que ahorrar; ademas el tope
-    // de bateria es corto y se apagara sola enseguida.
+    // On PLUGGING IN it turns on: you have just walked up to the device and
+    // want to see it. On unplugging it does NOT, which is exactly when to save
+    // power; besides, the battery timeout is short and it will turn off by
+    // itself soon.
     if (!on_battery) ui_wake();
 }
 
@@ -787,15 +899,15 @@ void ui_goto_page(int page)
 
 void ui_wake(void)
 {
-    // Marcar actividad en LVGL: si despertamos por codigo (cambio de perfil)
-    // y no por un dedo, su contador seguiria alto y se apagaria otra vez en
-    // el siguiente tick.
+    // Mark activity in LVGL: if we wake from code (profile change) and not a
+    // finger, its counter would stay high and it would turn off again on the
+    // next tick.
     lv_display_trigger_activity(NULL);
     s_idle_s = 0;
     if (s_idle_shown) {
         s_idle_shown = false;
         lv_obj_add_flag(s_idle_panel, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(s_tv, LV_OBJ_FLAG_HIDDEN); // vuelve la pagina donde estabas
+        lv_obj_remove_flag(s_tv, LV_OBJ_FLAG_HIDDEN); // return to the page you were on
     }
     if (s_dimmed) {
         s_dimmed = false;
@@ -803,25 +915,60 @@ void ui_wake(void)
     }
 }
 
+// Alarm banner on LVGL's top layer, above the pages and the idle view. Not
+// clickable, so the touch that silences the alarm still reaches the screen.
+static lv_obj_t *s_alarm_banner;
+
+void ui_set_alarm(bool ringing)
+{
+    static int8_t last = -1;
+    if (!s_alarm_banner) {
+        s_alarm_banner = lv_label_create(lv_layer_top());
+        lv_obj_set_style_text_font(s_alarm_banner, &ui_font_22, 0);
+        lv_obj_set_style_text_color(s_alarm_banner, col(0xffffff), 0);
+        lv_obj_set_style_bg_color(s_alarm_banner, col(0xdc2626), 0);
+        lv_obj_set_style_bg_opa(s_alarm_banner, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(s_alarm_banner, 12, 0);
+        lv_obj_set_style_pad_left(s_alarm_banner, 14, 0);
+        lv_obj_set_style_pad_right(s_alarm_banner, 14, 0);
+        lv_obj_set_style_pad_top(s_alarm_banner, 8, 0);
+        lv_obj_set_style_pad_bottom(s_alarm_banner, 8, 0);
+        lv_obj_remove_flag(s_alarm_banner, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(s_alarm_banner, LV_OBJ_FLAG_HIDDEN);
+        // Above the big number, below the clock and network status (-146/-124).
+        lv_obj_align(s_alarm_banner, LV_ALIGN_CENTER, 0, -80);
+    }
+    if ((int8_t)ringing == last) return;
+    last = (int8_t)ringing;
+    if (ringing) {
+        lv_label_set_text(s_alarm_banner, T(STR_ALARM_TAP));
+        lv_obj_align(s_alarm_banner, LV_ALIGN_CENTER, 0, -80); // re-centre for the text width
+        lv_obj_remove_flag(s_alarm_banner, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_alarm_banner, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 void ui_set_ip(const char *ip)
 {
     if (!s_idle_ip) return;
-    lv_label_set_text(s_idle_ip, (ip && ip[0]) ? ip : "");
+    label_text(s_idle_ip, (ip && ip[0]) ? ip : "");
 }
 
 void ui_tick_1s(void)
 {
-    // La inactividad la lleva LVGL, no un contador nuestro. El motivo: el
-    // evento de pulsacion se escuchaba en el objeto pantalla, pero el
-    // tileview la cubre entera y se queda el toque, y en LVGL los eventos NO
-    // suben al padre salvo que se pida. Resultado: la pantalla se apagaba y
-    // ya no habia forma de despertarla tocando.
+    // Inactivity is tracked by LVGL, not a counter of ours. The reason: the
+    // press event was being listened to on the screen object, but the tileview
+    // covers it entirely and takes the touch, and in LVGL events do NOT bubble
+    // to the parent unless asked. Result: the screen turned off and there was
+    // no way to wake it by touching.
     const uint32_t inactivo_ms = lv_display_get_inactive_time(NULL);
     s_idle_s = inactivo_ms / 1000;
 
-    // Atenuado por inactividad (en AMOLED apagar ahorra de verdad).
-    // Con bateria se apaga entera, y sin esperar a lo configurado: el valor
-    // por defecto es 0 (nunca), que enchufado esta bien y en bateria no.
+    // Dimming on inactivity (on AMOLED turning off really saves power). On
+    // battery it turns off completely, without waiting for the configured
+    // time: the default is 0 (never), which is fine plugged in but not on
+    // battery.
     const uint32_t timeout = s_on_battery
         ? (s_cfg.screen_timeout_s && s_cfg.screen_timeout_s < UI_BATTERY_TIMEOUT_S
                ? s_cfg.screen_timeout_s : UI_BATTERY_TIMEOUT_S)
@@ -829,18 +976,18 @@ void ui_tick_1s(void)
     const uint8_t dim_to = s_on_battery ? 0 : s_cfg.night_brightness;
 
     if (s_dimmed && inactivo_ms < 1500) {
-        ui_wake(); // ha habido toque: encender y volver a la pagina de antes
+        ui_wake(); // there was a touch: turn on and go back to the previous page
     } else if (timeout && !s_dimmed && s_idle_s >= timeout) {
         s_dimmed = true;
         if (s_set_brightness) s_set_brightness(dim_to);
-        // Con bateria la pantalla se apaga entera, asi que no tiene
-        // sentido dibujar el resumen; enchufado se atenua y lo muestra.
+        // On battery the screen turns off completely, so there is no point
+        // drawing the summary; plugged in it dims and shows it.
         if (!s_on_battery && s_idle_panel) {
             s_idle_shown = true;
             lv_obj_add_flag(s_tv, LV_OBJ_FLAG_HIDDEN);
             lv_obj_remove_flag(s_idle_panel, LV_OBJ_FLAG_HIDDEN);
         }
     }
-    // Sin rotacion automatica: las paginas se pasan a dedo. Lo que gira solo
-    // cuesta mas de lo que aporta, porque nunca esta la que quieres mirar.
+    // No automatic rotation: pages are swiped by finger. Auto-rotation costs
+    // more than it gives, because the page you want is never the one showing.
 }

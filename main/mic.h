@@ -1,21 +1,21 @@
-// Nivel de ruido con los microfonos de la placa.
+// Noise level from the board's microphones.
 //
-// OJO: los micros NO cuelgan del ES8311 (ese es solo salida, ver sound.c).
-// Van a un ADC aparte, el ES7210 en 0x40, y entran por I2S_DIN. Como ambos
-// codecs comparten los relojes del mismo I2S, la recepcion se abre en el
-// MISMO puerto que la reproduccion, en full-duplex: el canal de RX lo crea
-// sound_init() y aqui solo se usa.
+// CAREFUL: the mics do NOT hang off the ES8311 (that one is output only, see
+// sound.c). They go to a separate ADC, the ES7210 at 0x40, and come in on
+// I2S_DIN. Since both codecs share the same I2S clocks, reception is opened
+// on the SAME port as playback, in full duplex: the RX channel is created by
+// sound_init() and only used here.
 //
-// Esto da nivel a fondo de escala (dBFS, siempre negativo). El paso a dB SPL
-// lo hace app_main sumando settings->noise_offset_db, que vale 112 medido
-// (ver README). Tres limites que hay que tener presentes antes de fiarse del
-// numero:
-//   - Es INSTANTANEO: el RMS de los ultimos 125 ms, no un promedio. Salta.
-//   - El suelo de la placa esta en unos -69 dBFS (~43 dB SPL). Por debajo de
-//     ahi lo que se mide es el ruido propio del micro.
-//   - NO hay ponderacion A. Con banda ancha da igual, pero en una sala
-//     silenciosa, donde solo quedan graves, esto lee 10-15 dB por encima de
-//     cualquier aparato que si pondere.
+// This gives the level relative to full scale (dBFS, always negative). The
+// conversion to dB SPL is done by app_main by adding
+// settings->noise_offset_db, which is 112 as measured (see README). Three
+// limits to keep in mind before trusting the number:
+//   - It is INSTANTANEOUS: the RMS of the last 125 ms, not an average. It jumps.
+//   - The board's floor is about -69 dBFS (~43 dB SPL). Below that, what is
+//     measured is the microphone's own noise.
+//   - There is NO A-weighting. With broadband sound it does not matter, but
+//     in a quiet room, where only low frequencies remain, this reads 10-15 dB
+//     above any meter that does weight.
 #pragma once
 
 #include <stdbool.h>
@@ -23,16 +23,17 @@
 #include "driver/i2c_master.h"
 #include "esp_err.h"
 
-// Configura el ES7210 y arranca la tarea de medida. Necesita que sound_init()
-// se haya llamado antes: es quien crea el canal de recepcion.
+// Configures the ES7210 and starts the measurement task. Requires sound_init()
+// to have been called first: it creates the receive channel.
 esp_err_t mic_init(i2c_master_bus_handle_t bus);
 bool mic_available(void);
 
-// Nivel RMS de la ultima ventana y pico de la misma, en dBFS. NAN mientras
-// no haya ninguna medida todavia.
+// RMS level of the last window and its peak, in dBFS. NAN until there has been
+// any measurement.
 float mic_level_dbfs(void);
 float mic_peak_dbfs(void);
 
-// Texto corto con lo que ha pasado: "ok", o el motivo por el que no mide.
-// Sin consola serie a mano, esto es lo unico que dice donde falla.
+// Short text with what happened: "ok", or the reason it is not measuring.
+// Without a serial console to hand, this is the only thing that says where it
+// fails.
 const char *mic_status(void);

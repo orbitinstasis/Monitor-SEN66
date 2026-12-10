@@ -9,16 +9,16 @@
 static const char *TAG = "axp2101";
 
 #define AXP_ADDR              0x34
-#define REG_STATUS1           0x00  // bit3: bateria conectada; bit5: VBUS valido
-#define REG_STATUS2           0x01  // bits6:5 == 01 cargando; bit3: VBUS ausente
+#define REG_STATUS1           0x00  // bit3: battery connected; bit5: VBUS valid
+#define REG_STATUS2           0x01  // bits6:5 == 01 charging; bit3: VBUS absent
 #define REG_IC_TYPE           0x03
-#define REG_GAUGE_WDT_CTRL    0x18  // bit3: medidor de carga
-#define REG_ADC_CHANNEL_CTRL  0x30  // bit0: medir tension de bateria
-#define REG_ADC_DATA0         0x34  // tension: H5 en 0x34, L8 en 0x35
-#define REG_BAT_DET_CTRL      0x68  // bit0: deteccion de bateria
+#define REG_GAUGE_WDT_CTRL    0x18  // bit3: fuel gauge
+#define REG_ADC_CHANNEL_CTRL  0x30  // bit0: measure battery voltage
+#define REG_ADC_DATA0         0x34  // voltage: H5 at 0x34, L8 at 0x35
+#define REG_BAT_DET_CTRL      0x68  // bit0: battery detection
 #define REG_BAT_PERCENT       0xA4
-#define REG_INPUT_CUR_LIMIT   0x16  // bits2:0 limite de entrada
-#define REG_ICC_CHG_SET       0x62  // bits4:0 corriente de carga
+#define REG_INPUT_CUR_LIMIT   0x16  // bits2:0 input limit
+#define REG_ICC_CHG_SET       0x62  // bits4:0 charge current
 
 #define CACHE_US (2 * 1000 * 1000)
 
@@ -55,17 +55,18 @@ esp_err_t pmu_init(i2c_master_bus_handle_t bus)
 
     uint8_t id = 0;
     if (rd(REG_IC_TYPE, &id) != ESP_OK) {
-        ESP_LOGW(TAG, "no responde en 0x%02x", AXP_ADDR);
+        ESP_LOGW(TAG, "no answer at 0x%02x", AXP_ADDR);
         s_dev = NULL;
         return ESP_ERR_NOT_FOUND;
     }
     ESP_LOGI(TAG, "PMU presente (IC type 0x%02x)", id);
 
-    // Solo encendemos lo necesario para medir. NO tocamos raíles: BLDO1
-    // alimenta el AMOLED y apagarlo deja la pantalla negra sin error.
-    set_bit(REG_BAT_DET_CTRL, 0);      // deteccion de bateria
-    set_bit(REG_ADC_CHANNEL_CTRL, 0);  // ADC de tension de bateria
-    set_bit(REG_GAUGE_WDT_CTRL, 3);    // medidor de carga (el % de 0xA4)
+    // We only turn on what is needed to measure. We do NOT touch the rails:
+    // BLDO1 powers the AMOLED and turning it off leaves the screen black with
+    // no error.
+    set_bit(REG_BAT_DET_CTRL, 0);      // battery detection
+    set_bit(REG_ADC_CHANNEL_CTRL, 0);  // battery voltage ADC
+    set_bit(REG_GAUGE_WDT_CTRL, 3);    // fuel gauge (the % at 0xA4)
     s_cache_us = 0;
     return ESP_OK;
 }
@@ -76,7 +77,7 @@ esp_err_t pmu_charge_limits(uint16_t *input_ma, uint16_t *charge_ma)
 {
     if (!s_dev) return ESP_ERR_INVALID_STATE;
 
-    // Tablas del AXP2101 (via XPowersLib, que es lo que usa Waveshare).
+    // AXP2101 tables (via XPowersLib, which is what Waveshare uses).
     static const uint16_t entrada[] = {100, 500, 900, 1000, 1500, 2000};
     static const uint16_t carga[] = {
         0, 0, 0, 0, 100, 125, 150, 175, 200, 300, 400, 500,
@@ -98,8 +99,8 @@ esp_err_t pmu_set_charge_current(uint16_t ma)
 {
     if (!s_dev) return ESP_ERR_INVALID_STATE;
 
-    // Mismos escalones que la tabla de lectura; buscamos el mayor que no
-    // pase de lo pedido, nunca por encima.
+    // Same steps as the read table; we look for the largest one that does not
+    // exceed what was requested, never above it.
     static const struct { uint8_t code; uint16_t ma; } tabla[] = {
         {4, 100}, {5, 125}, {6, 150}, {7, 175}, {8, 200}, {9, 300},
         {10, 400}, {11, 500}, {12, 600}, {13, 700}, {14, 800}, {15, 900},
@@ -114,7 +115,7 @@ esp_err_t pmu_set_charge_current(uint16_t ma)
     uint8_t v = 0;
     ESP_RETURN_ON_ERROR(rd(REG_ICC_CHG_SET, &v), TAG, "rd icc");
     ESP_RETURN_ON_ERROR(wr(REG_ICC_CHG_SET, (uint8_t)((v & 0xE0) | code)), TAG, "wr icc");
-    ESP_LOGI(TAG, "corriente de carga a %u mA", elegido);
+    ESP_LOGI(TAG, "charge current set to %u mA", elegido);
     return ESP_OK;
 }
 
@@ -135,10 +136,10 @@ esp_err_t pmu_read(pmu_status_t *out)
     pmu_status_t s = {0};
     s.present = (st1 >> 3) & 1;
     s.charging = ((st2 >> 5) & 0x03) == 0x01;
-    // Hacen falta LAS DOS condiciones: que STATUS2 bit3 diga que hay VBUS y
-    // que STATUS1 bit5 diga que es valido. Comprobando solo la primera, el
-    // aparato seguia creyendo que estaba enchufado con el cable fuera y el
-    // perfil de bateria no llegaba a activarse nunca.
+    // BOTH conditions are needed: STATUS2 bit3 saying there is VBUS and
+    // STATUS1 bit5 saying it is valid. Checking only the first, the device
+    // kept believing it was plugged in with the cable out, and the battery
+    // profile never activated.
     s.vbus = !((st2 >> 3) & 1) && ((st1 >> 5) & 1);
     s.percent = -1;
 

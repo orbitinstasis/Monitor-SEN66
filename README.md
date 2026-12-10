@@ -1,108 +1,138 @@
-# AirRing — Monitor SEN66
+# AirRing: Monitor SEN66
 
-**Carcasa imprimible en MakerWorld: [AirRing](https://makerworld.com/en/models/3199590-airring-air-quality-monitor-mqtt)**
+**Printable case on MakerWorld: [AirRing](https://makerworld.com/en/models/3199590-airring-air-quality-monitor-mqtt)**
 
-Monitor de calidad del aire para la **Waveshare ESP32-S3-Touch-AMOLED-1.75**
-(466×466 redonda) con un **Sensirion SEN66**, pantalla autónoma y
-autodescubrimiento en **Home Assistant** por MQTT.
+Air quality monitor for the **Waveshare ESP32-S3-Touch-AMOLED-1.75**
+(466×466 round) with a **Sensirion SEN66**, a standalone display and
+**Home Assistant** auto-discovery over MQTT.
 
-Inspirado en el [PowerDot Air](https://makerworld.com/es/models/3029930-powerdot-air-home-assistant-air-sensor)
-de Scoolt96, que hace lo mismo sobre la Waveshare 1.46" LCD. Su
-[firmware es cerrado](https://github.com/Scoolt96/PowerDot-fw) (el repo solo
-publica los `.bin`), así que esto es una implementación nueva desde cero,
-adaptada a la AMOLED redonda: driver CO5300 por QSPI, táctil CST9217, RTC
-para el histórico y un simulador de escritorio para iterar la pantalla.
+Inspired by Scoolt96's [PowerDot Air](https://makerworld.com/es/models/3029930-powerdot-air-home-assistant-air-sensor),
+which does the same on the Waveshare 1.46" LCD. Its
+[firmware is closed](https://github.com/Scoolt96/PowerDot-fw) (the repo only
+publishes the `.bin` files), so this is a new implementation from scratch,
+adapted to the round AMOLED: CO5300 driver over QSPI, CST9217 touch, an RTC
+for the history and a desktop simulator for iterating on the screen.
 
 <p align="center">
-  <img src="docs/img/pagina_0.png" width="300" alt="Pantalla de resumen">
+  <img src="docs/img/pagina_0.png" width="300" alt="Summary screen">
 </p>
 
-## Qué hace
+## About this fork
 
-- Mide **nueve magnitudes** con un solo sensor: CO₂, PM1.0 / PM2.5 / PM4.0 /
-  PM10, índice VOC, índice NOx, temperatura y humedad.
-- **Cinco páginas** en una pantalla AMOLED redonda, más una vista de reposo
-  que las muestra todas de un vistazo.
-- **Aparece solo en Home Assistant** por MQTT autodiscovery, y funciona
-  también con **HomeKit** vía Homebridge ([guía](docs/HOMEBRIDGE.md)).
-- **Todo local**: ni nube, ni cuenta, ni telemetría. Sigue funcionando con la
-  red caída — la pantalla es autónoma.
-- **Panel web** para configurarlo y **actualizaciones por WiFi** (OTA).
-- **Aviso sonoro** al pasar el umbral de CO₂, con histéresis.
-- Funciona **con batería**, con un perfil de ahorro que se activa solo al
-  desenchufar (~6 h medidas con una celda de 1000 mAh).
-- La pantalla habla **español, inglés y alemán**.
+This is a personal fork of
+[socquique/Monitor-SEN66](https://github.com/socquique/Monitor-SEN66). Changes
+from upstream:
 
-| Resumen | CO₂ | Partículas |
+- **English throughout**: display default, web panel, sensor status messages,
+  Home Assistant entity names, code comments, serial logs and these docs. The
+  display can still be switched to Spanish or German in the web panel.
+- **Default time zone is the United Kingdom** (`GMT0BST,M3.5.0/1,M10.5.0`).
+- **A repeating alarm you can silence**: alerts beep on and off (0.5 s / 0.5 s)
+  and silence themselves after 30 s, or earlier from the web panel or by
+  touching the screen, which shows an "ALARM - tap to silence" banner. A
+  **snooze** box in the web panel (default 60 minutes) keeps all alerts quiet
+  while you print on purpose. Timings are constants in `main/alarm_config.h`.
+- **VOC and PM2.5 sound alerts**, alongside the original CO₂ alert, using the
+  same speaker and volume (see [Sound alerts](#sound-alerts)):
+  - VOC above a threshold, with hysteresis (default: alert at 250, re-arm at 150).
+  - **VOC jump**: alert when the VOC index rises by a set number of points
+    within a few minutes (default: 100 points in 10 minutes). This catches a
+    leak, such as 3D printer fumes, before the absolute level gets high.
+  - PM2.5 above a threshold, with hysteresis (default: alert at 35, re-arm at 25 µg/m³).
+- **History chart and CSV export in the web panel**: pick a metric and a
+  period (1 to 24 hours), and download the data as CSV (`/api/history`).
+
+The alarm decision logic lives in `main/alarm.c`, which has no ESP-IDF
+dependencies and is unit-tested on a PC. The full list of changes, the reasons
+for them and the files touched are in the [Changelog](#changelog) at the end.
+
+## What it does
+
+- Measures **nine quantities** with a single sensor: CO₂, PM1.0 / PM2.5 /
+  PM4.0 / PM10, VOC index, NOx index, temperature and humidity. A tenth,
+  noise, comes from the board's microphones.
+- **Six pages** on a round AMOLED screen, plus an idle view that shows
+  everything at a glance.
+- **Appears in Home Assistant automatically** via MQTT discovery, and also
+  works with **HomeKit** through Homebridge ([guide](docs/HOMEBRIDGE.md)).
+- **All local**: no cloud, no account, no telemetry. It keeps working when the
+  network is down; the screen is standalone.
+- **Web panel** for configuration, history and **updates over WiFi** (OTA).
+- **Sound alerts** for CO₂, VOC and PM2.5, with hysteresis.
+- Runs **on battery**, with a power-saving profile that kicks in when
+  unplugged (~6 h measured with a 1000 mAh cell).
+- The display speaks **English, Spanish and German**.
+
+| Summary | CO₂ | Particulates |
 |---|---|---|
 | ![](docs/img/pagina_0.png) | ![](docs/img/pagina_1.png) | ![](docs/img/pagina_2.png) |
-| **Gases** | **Clima** | **Reposo** |
+| **Gases** | **Climate** | **Idle** |
 | ![](docs/img/pagina_3.png) | ![](docs/img/pagina_4.png) | ![](docs/img/reposo.png) |
 
-*(capturas del simulador incluido, que ejecuta la misma UI que el firmware)*
+*(screenshots from the included simulator, which runs the same UI as the
+firmware; they show the Spanish text of the original)*
 
-## Piezas
+## Parts
 
-| Pieza | Notas |
+| Part | Notes |
 |---|---|
-| Waveshare ESP32-S3-Touch-AMOLED-1.75 | SKU 31261 (las variantes -B y -G también sirven) — [tienda Waveshare](https://www.waveshare.com/esp32-s3-touch-amoled-1.75.htm) o la **-G** en Amazon: 🇪🇸 [.es](https://www.amazon.es/dp/B0F7XWWMJW?tag=capsuleradar-21) · 🇺🇸 [.com](https://www.amazon.com/dp/B0F7XWWMJW?tag=capsuleradar-20) · 🇩🇪 [.de](https://www.amazon.de/dp/B0F7XWWMJW?tag=capsulerada03-21) · 🇬🇧 [.co.uk](https://www.amazon.co.uk/dp/B0F7XWWMJW?tag=capsulerada0d-21) · 🇮🇹 [.it](https://www.amazon.it/dp/B0F7XWWMJW?tag=capsulerada08-21) · 🇫🇷 [.fr](https://www.amazon.fr/dp/B0F7XWWMJW?tag=capsulerada0e-21) · 🇯🇵 [.co.jp](https://www.amazon.co.jp/dp/B0F7XWWMJW?tag=capsuleradar-22) · 🇨🇦 [.ca](https://www.amazon.ca/dp/B0F7XWWMJW?tag=capsulerada09-20) |
-| Sensirion SEN66 | 3,3 V ±5 %, I2C, viene con cable JST GH de 6 hilos — en distribuidores ([Mouser](https://www.mouser.es/c/?q=SEN66), [DigiKey](https://www.digikey.es/en/products/result?keywords=SEN66)); no está en Amazon |
-| 4 cables al header de 8 pines | 3V3, GND, SDA, SCL |
-| 3 tornillos M2×6 | Sujetan la placa al aro del bisel — 🇪🇸 [buscar en Amazon](https://www.amazon.es/s?k=tornillos+M2x6&tag=capsuleradar-21) · 🇺🇸 [.com](https://www.amazon.com/s?k=M2x6+machine+screws&tag=capsuleradar-20) |
-| [Carcasa AirRing](https://makerworld.com/en/models/3199590-airring-air-quality-monitor-mqtt) | Imprimible, 0,24 mm de capa, 2 paredes, 15% de relleno |
-| Cable USB-C | alimentación y flasheo |
+| Waveshare ESP32-S3-Touch-AMOLED-1.75 | SKU 31261 (the -B and -G variants also work). [Waveshare shop](https://www.waveshare.com/esp32-s3-touch-amoled-1.75.htm) |
+| Sensirion SEN66 | 3.3 V ±5 %, I2C, JST GH 6-pin connector. From distributors ([Mouser](https://www.mouser.co.uk/c/?q=SEN66), [DigiKey](https://www.digikey.co.uk/en/products/result?keywords=SEN66), The Pi Hut); the bare sensor may ship without a cable |
+| 4 wires to the 8-pin header | 3V3, GND, SDA, SCL |
+| 3 M2×6 screws | Hold the board to the bezel ring |
+| [AirRing case](https://makerworld.com/en/models/3199590-airring-air-quality-monitor-mqtt) | Printable, 0.24 mm layers, 2 walls, 15% infill. PLA or PETG; avoid ABS/ASA, which off-gas the VOCs you are trying to measure |
+| USB-C cable | power and flashing (a data cable, not charge-only) |
 
-<sub>Los enlaces de Amazon son de afiliado; como Afiliado de Amazon, obtengo ingresos por las compras adscritas.</sub>
+## Wiring: read before connecting
 
-## Cableado — leer antes de conectar
+**The SEN66 answers at I2C address `0x6B`, which is exactly the same as the
+QMI8658 IMU soldered on the board.** They cannot share a bus. That is why the
+sensor goes on a **second I2C bus** (port 1) on GPIOs from the expansion
+header, at 100 kHz (the SEN66's maximum), while the on-board bus (touch, PMU,
+RTC, IMU, audio) stays at 400 kHz. Bonus: the sensor does not compete with the
+touch panel.
 
-**El SEN66 responde en la dirección I2C `0x6B`, que es exactamente la misma
-que el IMU QMI8658 que la placa lleva soldado.** No pueden compartir bus. Por
-eso el sensor va en un **segundo bus I2C** (puerto 1) sobre GPIOs del header
-de expansión, a 100 kHz (el máximo que admite el SEN66), mientras el bus de a
-bordo (táctil, PMU, RTC, IMU, audio) sigue a 400 kHz. Ventaja de propina: el
-sensor no compite con el táctil.
+**The full diagram is in [docs/CABLEADO.md](docs/CABLEADO.md).** Summary:
 
-**El esquema completo está en [docs/CABLEADO.md](docs/CABLEADO.md).** Resumen:
+Wire by the **silkscreen label** on the header, not by pin number:
 
-Se cablea por la **etiqueta serigrafiada** del header, no por número de pin:
-
-| SEN66 | Cable | → | Etiqueta en la placa |
+| SEN66 | Wire (Sensirion cable) | → | Board label |
 |---|---|---|---|
-| 1 VDD | rojo | → | **3V3** (¡no VBUS, que son 5 V!) |
-| 2 GND | negro | → | **GND** |
-| 3 SDA | verde | → | **IO17** |
-| 4 SCL | amarillo | → | **IO18** |
+| 1 VDD | red | → | **3V3** (not VBUS, which is 5 V!) |
+| 2 GND | black | → | **GND** |
+| 3 SDA | green | → | **IO17** |
+| 4 SCL | yellow | → | **IO18** |
 
-Los cables azul y violeta (pines 5 y 6 del sensor) no se conectan. Ojo: el
-orden real del header es `IO18 IO17 IO16 RXD TXD 3V3 GND VBUS` y **no** coincide
-con la numeración 1..8 de la [referencia de hardware oficial](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75/blob/main/HARDWARE_REFERENCE.md).
+The blue and violet wires (sensor pins 5 and 6) are not connected. Third-party
+cables may use different colours: go by pin position against the SEN6x
+datasheet. Careful: the real header order is `IO18 IO17 IO16 RXD TXD 3V3 GND VBUS`
+and does **not** match the 1..8 numbering in the
+[official hardware reference](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75/blob/main/HARDWARE_REFERENCE.md).
 
-Si se cablea de otra forma, no hace falta tocar nada a ciegas: al arrancar,
-si el sensor no contesta en esos pines, el firmware **barre los pares
-candidatos** del header y avisa por consola de cuál funciona:
+If it is wired differently there is no need to guess: at boot, if the sensor
+does not answer on those pins, the firmware **sweeps the candidate pairs** on
+the header and reports which one works on the console:
 
 ```
-W (1234) sen66: no responde en SDA=17 SCL=18, barriendo header
-I (1500) sen66: producto: 'SEN66'
-W (1500) sen66: encontrado en SDA=16 SCL=17 (no en los de board.h); fija esos valores en BOARD_SEN66_PIN_*
+W (1234) sen66: no answer at SDA=17 SCL=18, sweeping header
+I (1500) sen66: product: 'SEN66'
+W (1500) sen66: found at SDA=16 SCL=17 (not the ones in board.h); set those values in BOARD_SEN66_PIN_*
 ```
 
-Se anota el par bueno en `board.h`, se recompila y listo. La comprobación no
-se queda en el ACK de la dirección: lee el nombre de producto y exige que
-empiece por `SEN6`, para no confundirse con otro chip.
+Put the working pair in `board.h`, rebuild, done. The check does not stop at
+the address ACK: it reads the product name and requires it to start with
+`SEN6`, so it cannot be confused with another chip.
 
-El SEN66 tiene ventilador y **Sensirion avisa de picos de hasta 350 mA**.
-Waveshare no especifica cuánta corriente da el 3V3 del header; en la práctica
-el buck del AXP2101 va sobrado, pero conviene alimentar la placa con un
-cargador USB-C de 1 A o más y no desde un puerto de hub. Si aparecen
-reinicios por brownout, errores de CRC o `fan_error`, la causa es ésa y la
-solución es una fuente de 3,3 V aparte para el sensor con GND común. Con
-batería la autonomía será de horas, no de días.
+The SEN66 has a fan and **Sensirion warns of peaks up to 350 mA**. Waveshare
+does not specify how much current the header's 3V3 can supply; in practice the
+AXP2101's buck has plenty, but power the board from a USB-C charger of 1 A or
+more, not a hub port. If you see brownout reboots, CRC errors or `fan_error`,
+that is the cause, and the fix is a separate 3.3 V supply for the sensor with
+a common GND. On battery the runtime is hours, not days.
 
-## Compilar y flashear
+## Building and flashing
 
-Necesita **ESP-IDF 5.3 o superior** (probado con 5.5.2).
+Requires **ESP-IDF 5.3 or later** (tested with 5.5.2).
 
 ```bash
 source ~/esp/esp-idf/export.sh
@@ -111,74 +141,199 @@ idf.py build
 idf.py -p /dev/cu.usbmodem1101 flash monitor
 ```
 
-El gestor de componentes descarga solo LVGL 9, `esp_lvgl_port`,
-`esp_lcd_co5300` y `esp_lcd_touch_cst9217`.
+On Windows, use the ESP-IDF command prompt and a port such as `COM3`.
 
-La tabla de particiones tiene **dos slots de app de 4 MB**, así que las
-actualizaciones OTA desde el navegador funcionan desde el primer flasheo.
+The component manager downloads LVGL 9, `esp_lvgl_port`, `esp_lcd_co5300`
+and `esp_lcd_touch_cst9217` automatically.
 
-## Primer arranque
+The partition table has **two 4 MB app slots**, so OTA updates from the
+browser work from the first flash: after one USB flash, later builds can be
+installed by uploading `build/monitor_sen66.bin` in the web panel.
 
-1. Sin red configurada, el aparato abre un punto de acceso abierto llamado
-   **`SEN66-XXXXXX`** (la pantalla lo indica).
-2. Conectarse y abrir **http://192.168.4.1**.
-3. Rellenar WiFi y broker MQTT (`mqtt://192.168.1.10:1883`), guardar. El
-   aparato se reinicia y se conecta.
-4. A partir de ahí el panel web está en la IP que muestre la pantalla.
+## First boot
 
-Si la contraseña del WiFi cambia y falla 8 veces seguidas, el portal se
-vuelve a abrir solo sin perder la configuración: no hay que reflashear.
+1. With no network configured, the device opens an open access point called
+   **`SEN66-XXXXXX`** (the screen shows it).
+2. Connect to it and open **http://192.168.4.1**.
+3. Fill in WiFi and, optionally, the MQTT broker (`mqtt://192.168.1.10:1883`),
+   then save. The device restarts and connects.
+4. From then on the web panel is at the IP address shown on the screen.
+
+If the WiFi password changes and fails 8 times in a row, the portal reopens
+by itself without losing the configuration: no reflashing needed.
+
+## Sound alerts
+
+All alerts use the board's speaker and share one volume setting. They are set
+up in the web panel's **Sound alert** section: a table with one row per
+reading, each with an **On** checkbox, an **Alert at** level and a **Re-arm
+at** level, and a **?** button (hover or tap) with a suggested value and the
+reasoning behind it.
+
+| Reading | Default | On by default | Basis of the suggestion |
+|---|---|---|---|
+| CO₂ | 1200 / 1000 ppm | yes | 1000-1500 ppm is where ventilation guidance says to air the room (upstream default) |
+| PM2.5 | 35 / 25 µg/m³ | yes | US EPA 24-hour standard (WHO 2021 daily guideline: 15) |
+| VOC index | 250 / 150 | yes | Top of this firmware's "moderate" band; 100 is the room's normal |
+| PM1.0 | 35 / 25 µg/m³ | no | Follows PM2.5 closely on this sensor |
+| PM4.0 | 50 / 40 µg/m³ | no | Between PM2.5 and PM10 |
+| PM10 | 50 / 40 µg/m³ | no | UK daily PM10 objective (WHO 2021: 45) |
+| NOx index | 150 / 100 | no | "Poor" band here; not a main 3D printing emission |
+| Temperature | 28 / 27 °C | no | Comfort, not pollution |
+| Humidity | 70 / 65 % | no | Long periods above ~70 % encourage mould |
+| Noise | 75 / 70 dB | no | Unweighted, instantaneous; unreliable below ~50 dB |
+
+Plus a **VOC jump** alert (on by default): it triggers when the VOC index
+rises a set number of points above its lowest value in a time window (default
+100 points within 10 minutes) and re-arms quietly when the rise falls below
+half that.
+
+Alerts are on **rising** values only: there is no "too cold" or "too dry"
+alert. The defaults and accepted ranges live in one table, `k_limits` in
+[`main/alarm.c`](main/alarm.c); the panel reads them from
+`GET /api/settings` so its help text cannot drift from the firmware.
+
+When any alert triggers, the **alarm rings**: by default a beep of 0.5 s,
+0.5 s of silence, repeated. It stops when:
+
+- you press **Silence alarm** in the web panel's Alarm card, or **touch the
+  screen** (a red "ALARM - tap to silence" banner shows while it rings; the
+  screen wakes up if it was dimmed);
+- the **auto-silence** time passes (default 30 s), so it never rings
+  indefinitely when nobody is home;
+- every threshold alarm is back to normal (then the falling "all clear" tone
+  plays).
+
+A silenced alarm only rings again after the reading has gone back to normal
+and crossed the threshold again. The VOC jump alert re-arms quietly when the
+rise settles, with no "all clear" tone, because the air may still be bad.
+
+**Snooze**: the Alarm card has a minutes box and Snooze / Cancel snooze
+buttons. While snoozed, alerts are still detected and logged but do not ring,
+and no "all clear" tone plays. The snooze lives in RAM and is forgotten on
+restart. **Test alarm** plays the real alarm so you can hear it and try
+silencing it.
+
+**Alarm sound** (same section of the panel): beep length and gap
+(50-5000 ms), tone (200-4000 Hz), auto-silence time (5-600 s) and the
+default of the snooze box (1-1440 min). The defaults and limits are in
+[`main/alarm_config.h`](main/alarm_config.h). The default pattern avoids the
+three-beeps-and-pause "temporal-3" cadence of smoke and CO alarms, so it is
+not mistaken for one; if you change it, keep it that way.
+
+API: `POST /api/silence`, `POST /api/snooze?min=N` (0 cancels; without
+`min`, the saved default), `POST /api/beep?alarm=1` (test); `GET
+/api/state` reports `ringing` and `snooze_s`. In `GET/POST /api/settings`
+and the backup, each rule is `rule_<key>_en`, `rule_<key>_on`,
+`rule_<key>_off` with `<key>` one of `pm1 pm25 pm4 pm10 humidity temperature
+voc nox co2 noise`; the rest are `alarm_voc_rise_en`, `alarm_voc_rise`,
+`alarm_voc_rise_min`, `alarm_beep_on_ms`, `alarm_beep_off_ms`,
+`alarm_beep_hz`, `alarm_ring_s`, `alarm_snooze_min`, `alarm_volume`. Backups
+from upstream (`alarm_enabled`, `alarm_co2_ppm`, `alarm_clear_ppm`) still
+restore into the CO₂ rule.
+
+The two numbers of each rule are different on purpose: the gap (hysteresis)
+stops it beeping on and off when a value hovers near the limit. If you save a
+re-arm level at or above the alert level, the device lowers it (by the
+default gap for that reading) and says so in the log.
+
+Notes:
+- **The VOC index is relative.** Sensirion's algorithm learns the room's
+  normal air and places it at 100. That is why the jump alert is useful: it
+  responds to change, not to an absolute number. The index reads 0 for about
+  45 s after power-on or a fan clean; the alerts ignore those readings (the
+  NOx index does the same and is treated the same way).
+- **PM2.5 is a mass measurement** and misses most of the ultrafine particles
+  a 3D printer gives off, so for printer fumes treat it as a backup to the
+  VOC alerts.
+
+## Fan smart plug (TP-Link Tapo)
+
+The web panel can switch a TP-Link Tapo smart plug, intended for the inline
+fan that extracts the 3D printer's fumes. The **Fan plug** card has **Fan
+on**, **Fan off** and **Check**; it shows the state the plug reports back.
+Nothing switches the plug automatically.
+
+Set-up, in the settings form under "Fan smart plug (TP-Link Tapo)": the
+plug's IP address (give it a fixed one in your router), and your TP-Link
+account email (case-sensitive, exactly as in the app) and password. In the
+Tapo app, turn on **Me > Tapo Lab > Third-Party Compatibility**.
+
+How it works and its limits: the device talks to the plug directly on your
+network using **KLAP**, TP-Link's local protocol as implemented by the
+open-source python-kasa library. TP-Link does not document it. Newer firmware
+on some Tapo models (seen on the P110 from firmware 1.4.0, late 2025) uses a
+newer protocol, TPAP, which this firmware does not speak; the panel then says
+the plug refused the handshake. To check your plug from a PC first:
+`pip install python-kasa` and
+`kasa --host PLUG_IP --username EMAIL --password PASSWORD state`. The
+password is stored on the device in plain text, like the WiFi password, and is
+only included in backups made "with passwords".
+
+API: `POST /api/tapo?do=on|off|status` returns `{"ok":..,"on":..,"msg":".."}`.
+
+## History in the web panel
+
+The **History** card shows a chart of any metric over the last 1 to 24 hours,
+refreshed every minute, and a **Download CSV** button. The device keeps one
+averaged point per minute for the last 24 hours, in RAM, so the history is
+lost on restart. For longer history use Home Assistant (below).
+
+The CSV comes from `GET /api/history?span=<minutes>` (5 to 1440; add
+`&download=1` for a file download). Columns: local time, Unix epoch, then one
+column per metric (`pm1, pm25, pm4, pm10, humidity, temperature, voc, nox,
+co2, noise`). Minutes with no data are skipped.
 
 ## Home Assistant
 
-Hace falta un broker MQTT: cómo montarlo y cómo comprobar que el aparato
-publica está en **[docs/MQTT.md](docs/MQTT.md)**. Con eso hecho:
+You need an MQTT broker: how to set one up and how to check that the device
+is publishing is in **[docs/MQTT.md](docs/MQTT.md)**. With that done:
 
-1. En HA, Ajustes > Dispositivos y servicios > **Añadir integración > MQTT**,
-   apuntando al broker con su usuario y contraseña.
-2. Nada más. **No hay que tocar YAML.**
+1. In HA, Settings > Devices & services > **Add integration > MQTT**,
+   pointing at the broker with its username and password.
+2. That's it. **No YAML needed.**
 
-Al conectar, el firmware publica mensajes de descubrimiento retenidos en
-`homeassistant/sensor/sen66-xxxxxx/<clave>/config` y HA crea **un dispositivo
-con 11 entidades**: las nueve del sensor, el nivel global de calidad del aire
-y la cobertura WiFi como diagnóstico.
+On connect, the firmware publishes retained discovery messages to
+`homeassistant/sensor/sen66-xxxxxx/<key>/config` and HA creates **one device
+with 11 entities**: the nine from the sensor, the overall air quality level
+and the WiFi signal as a diagnostic.
 
-El **ruido** aparece como una entidad más, con clase `sound_pressure` y en dB.
-En HomeKit no: allí no existe el concepto de nivel sonoro, así que va como un
-binario de umbral (ver [docs/HOMEBRIDGE.md](docs/HOMEBRIDGE.md)).
+**Noise** appears as one more entity, with class `sound_pressure` and in dB.
+Not in HomeKit: it has no concept of sound level, so there it is a threshold
+binary sensor (see [docs/HOMEBRIDGE.md](docs/HOMEBRIDGE.md)).
 
-**Con batería conectada aparecen 4 más**, también como diagnóstico: carga en
-%, tensión de la celda en mV, y dos binarios para *cargando* y *alimentación
-USB*. Si no hay celda **no se publican**, para no dejar en Home Assistant
-cuatro entidades que no van a decir nada nunca. Se detecta al conectar con el
-broker, así que si añades la batería después hay que reiniciar el aparato.
+**With a battery connected, 4 more appear**, also as diagnostics: charge in %,
+cell voltage in mV, and two binary sensors for *charging* and *USB power*. If
+there is no cell they are **not published**, so Home Assistant does not end
+up with four entities that never say anything. This is detected when
+connecting to the broker, so if you add the battery later, restart the device.
 
-- Estado: `sen66-xxxxxx/state`, un JSON cada 10 s.
-- Disponibilidad: `sen66-xxxxxx/status` con *last will*, así que si el
-  aparato se cae HA lo marca como no disponible en vez de dejar valores
-  congelados.
+- State: `sen66-xxxxxx/state`, one JSON every 10 s.
+- Availability: `sen66-xxxxxx/status` with a *last will*, so if the device
+  dies HA marks it unavailable instead of leaving frozen values.
 
-Las clases de dispositivo van puestas (`carbon_dioxide`, `pm25`, `pm10`,
-`temperature`, `humidity`…) para que las gráficas y las unidades salgan bien.
-Los índices VOC/NOx no tienen clase porque en HA no existe: van con icono.
+Device classes are set (`carbon_dioxide`, `pm25`, `pm10`, `temperature`,
+`humidity`...) so charts and units come out right. The VOC/NOx indices have no
+class because HA has none for them: they get an icon instead.
 
-La entidad del nivel muestra el identificador tal cual —`good`, `fair`,
-`moderate`, `poor`, `bad`— porque es lo que viaja por MQTT, sin traducir, para
-que las automatizaciones no se rompan al cambiar el idioma de la pantalla. Si
-lo quieres en castellano **en el panel, sin perder eso**, con una plantilla en
-`configuration.yaml`:
+The level entity shows the identifier as-is (`good`, `fair`, `moderate`,
+`poor`, `bad`), because that is what travels over MQTT, untranslated, so that
+automations do not break when the display language changes. For nicer text on
+a dashboard, use a template in `configuration.yaml`:
 
 ```yaml
 template:
   - sensor:
-      - name: "Calidad del aire (texto)"
+      - name: "Air quality (text)"
         state: >
-          {{ {'good':'Bueno','fair':'Aceptable','moderate':'Regular',
-              'poor':'Malo','bad':'Muy malo'}.get(
-              states('sensor.monitor_sen66_calidad_del_aire'), 'Desconocido') }}
+          {{ {'good':'Good','fair':'Fair','moderate':'Moderate',
+              'poor':'Poor','bad':'Very poor'}.get(
+              states('sensor.monitor_sen66_air_quality'), 'Unknown') }}
 ```
 
-Para automatizar, usa el identificador y no el texto:
+The entity ID depends on the device and entity names; check yours in HA.
+
+For automations, use the numbers or the identifier, not display text:
 
 ```yaml
 trigger:
@@ -187,21 +342,21 @@ trigger:
     above: 1200
 ```
 
-### Histórico
+### History in Home Assistant
 
-Aquí hay un malentendido fácil. HA guarda **dos cosas distintas**:
+An easy misunderstanding here. HA stores **two different things**:
 
-- Las **estadísticas de larga duración**: una fila por hora con mínimo, máximo
-  y media. **No se purgan nunca.** Salen solas en todas las métricas porque el
-  firmware publica `state_class: measurement`. Las tendencias de meses ya las
-  tienes sin tocar nada.
-- El **detalle**, cada muestra tal cual llegó. Eso sí caduca, a los **10 días**
-  por defecto.
+- **Long-term statistics**: one row per hour with minimum, maximum and mean.
+  **They are never purged.** They appear for every metric automatically
+  because the firmware publishes `state_class: measurement`. You get
+  month-long trends without doing anything.
+- **Detail**, each sample as it arrived. That does expire, after **10 days**
+  by default.
 
-O sea que subir la retención solo sirve para poder hacer zoom en un día
-concreto de hace tiempo, no para ver la tendencia larga.
+So increasing retention only helps if you want to zoom into a specific day
+long ago, not to see the long-term trend.
 
-Si aun así lo quieres más largo, en `configuration.yaml`:
+If you still want it longer, in `configuration.yaml`:
 
 ```yaml
 recorder:
@@ -212,311 +367,319 @@ recorder:
       - sensor.monitor_sen66_wifi
 ```
 
-El aparato publica cada 10 s y sus métricas cambian casi siempre, así que él
-solo son unas **15.000 filas al día** (medido). Con 30 días la base de datos
-se queda en torno a 80 MB. La cobertura WiFi va excluida porque son ~1.700
-filas diarias de un diagnóstico que nadie mira en histórico; se sigue viendo
-en vivo, simplemente no se guarda.
+The device publishes every 10 s and its metrics almost always change, so it
+alone is about **15,000 rows a day** (measured). With 30 days the database
+stays around 80 MB. The WiFi signal is excluded because it is ~1,700 rows a
+day of a diagnostic nobody looks at historically; it is still visible live,
+just not stored.
 
-## HomeKit (sin Home Assistant)
+## HomeKit (without Home Assistant)
 
-Si en vez de HA quieres la app **Casa** de Apple y Siri, se hace con
-Homebridge y `homebridge-mqttthing`: mismo broker
-([docs/MQTT.md](docs/MQTT.md)), distinto oyente. Los accesorios listos para
-pegar y las trampas del montaje están en
+If you want Apple's **Home** app and Siri instead of HA, use Homebridge and
+`homebridge-mqttthing`: same broker ([docs/MQTT.md](docs/MQTT.md)), different
+listener. Ready-to-paste accessories and the setup pitfalls are in
 **[docs/HOMEBRIDGE.md](docs/HOMEBRIDGE.md)**.
 
-En ese caso deja el **prefijo de descubrimiento vacío** en el panel del
-aparato: el autodescubrimiento solo lo entiende HA.
+In that case leave the **discovery prefix empty** in the device's panel:
+only HA understands auto-discovery.
 
-## Idiomas
+## Languages
 
-La pantalla habla **español, inglés y alemán**, y se elige en el panel web.
+The display speaks **English, Spanish and German**, chosen in the web panel
+(English by default in this fork).
 
-Las fuentes Montserrat de LVGL solo traen ASCII, así que el alemán necesita
-`ÄÖÜäöüß`. En vez de regenerar las cinco fuentes enteras, hay una **fuente de
-reserva** con solo esos siete glifos (`main/fonts/`, ~37 KB en total) que se
-encadena con `lv_font_t.fallback`. Las Montserrat de LVGL son `const` y viven
-en flash, así que la UI usa **copias en RAM** de ~30 bytes con el campo
-`fallback` relleno (`main/fonts/fonts.c`).
+LVGL's Montserrat fonts only include ASCII, so German needs `ÄÖÜäöüß`.
+Instead of regenerating all five fonts, there is a **fallback font** with
+just those seven glyphs (`main/fonts/`, ~37 KB in total) chained via
+`lv_font_t.fallback`. LVGL's Montserrat fonts are `const` and live in flash,
+so the UI uses **RAM copies** of ~30 bytes with the `fallback` field filled in
+(`main/fonts/fonts.c`).
 
-El español se escribe **sin acentos** a propósito: "Particulas", "ug/m3".
+Spanish is written **without accents** on purpose: "Particulas", "ug/m3".
 
-El valor que va por MQTT **no se traduce**: es un identificador estable en
-inglés (`good`, `fair`, `moderate`, `poor`, `bad`). Si cambiara con el idioma
-de la pantalla, rompería las automatizaciones de Home Assistant.
+The value sent over MQTT is **not translated**: it is a stable English
+identifier (`good`, `fair`, `moderate`, `poor`, `bad`). If it changed with
+the display language, it would break Home Assistant automations.
 
-## La pantalla
+## The screen
 
-Seis páginas, **se pasan arrastrando el dedo y no rotan solas**. Al no tocar
-nada durante `screen_timeout_s` la pantalla se atenúa y muestra una **vista de
-reposo con las nueve magnitudes** a la vez; al tocar vuelve exactamente a la
-página donde estabas.
+Six pages, **swiped by finger, no automatic rotation**. After
+`screen_timeout_s` without a touch, the screen dims and shows an **idle view
+with all the quantities** at once; touching returns exactly to the page you
+were on.
 
-| Página | Contenido |
+| Page | Content |
 |---|---|
-| Resumen | Anillo semáforo con el peor de los contaminantes y qué métrica manda |
-| CO₂ | Valor grande, anillo 400–2400 ppm y gráfica de la última hora |
-| Partículas | PM2.5 en grande con anillo y su curva al fondo; PM1.0 / PM4.0 / PM10 debajo |
-| Gases | Índices VOC y NOx en dos anillos |
-| Clima | Temperatura y humedad, y ambas curvas superpuestas con escala propia |
-| Ruido | Nivel en dB con anillo 30–90 y gráfica; ver la nota de calibración |
+| Summary | Traffic-light ring with the worst pollutant and which metric is driving it |
+| CO₂ | Big value, 400–2400 ppm ring and a chart of the last hour |
+| Particulates | PM2.5 large with a ring and its curve behind; PM1.0 / PM4.0 / PM10 below |
+| Gases | VOC and NOx indices in two rings |
+| Climate | Temperature and humidity, with both curves overlaid on their own scales |
+| Noise | Level in dB with a 30–90 ring and a chart; see the calibration notes |
 
-En AMOLED el negro es píxel apagado, así que el fondo negro no consume y el
-atenuado por inactividad ahorra de verdad.
+On AMOLED black is a pixel turned off, so the black background costs nothing
+and dimming on inactivity really saves power.
 
-### Umbrales
+**Power indicator**: at the bottom of the ring, just below the charts. On
+battery: a battery symbol showing the level, and the percentage. Plugged in:
+the battery symbol followed by a lightning bolt while charging, or a plug
+when full, instead of the percentage. No battery fitted: just a plug. The web
+panel shows the power state (with the percentage) in its header and in a
+**Power** row of the "Right now" table. It is at the bottom rather than top
+right because the corners of a round panel are not visible and the top of the
+ring holds the clock and network status.
 
-Cinco niveles: **BUENO / ACEPTABLE / REGULAR / MALO / MUY MALO**.
+### Thresholds
 
-| Métrica | Fronteras |
+Five levels: **GOOD / FAIR / MODERATE / POOR / VERY POOR**.
+
+| Metric | Boundaries |
 |---|---|
 | CO₂ (ppm) | 800 · 1000 · 1400 · 2000 |
-| PM1.0 y PM2.5 (µg/m³) | 10 · 20 · 25 · 50 |
-| PM4.0 y PM10 (µg/m³) | 20 · 40 · 50 · 100 |
-| Índice VOC | 150 · 250 · 400 · 450 |
-| Índice NOx | 20 · 150 · 300 · 400 |
+| PM1.0 and PM2.5 (µg/m³) | 10 · 20 · 25 · 50 |
+| PM4.0 and PM10 (µg/m³) | 20 · 40 · 50 · 100 |
+| VOC index | 150 · 250 · 400 · 450 |
+| NOx index | 20 · 150 · 300 · 400 |
 
-Temperatura y humedad no son contaminación: se clasifican por distancia al
-rango de confort (19–25 °C, 40–60 %RH) y **no entran en el semáforo global**.
+Temperature and humidity are not pollution: they are classified by distance
+from the comfort range (19–25 °C, 40–60 %RH) and **do not count towards the
+overall traffic light**.
 
-Los umbrales están en un único sitio, la tabla `k_bands` de
-[`main/air.c`](main/air.c).
+The thresholds live in one place, the `k_bands` table in
+[`main/air.c`](main/air.c). The sound alert thresholds are separate settings
+in the web panel.
 
-## Simulador de escritorio
+## Desktop simulator
 
-Compila **la misma UI y la misma lógica** que el firmware contra SDL2, con
-datos sintéticos (el CO₂ sube, alguien ventila cada 15 min, de vez en cuando
-se cocina). Iterar la pantalla aquí es mucho más rápido que flashear.
+Compiles **the same UI and logic** as the firmware against SDL2, with
+synthetic data (CO₂ rises, someone airs the room every 15 min, now and then
+there is cooking). Iterating on the screen here is much faster than flashing.
 
 ```bash
-brew install sdl2                      # una vez
-idf.py build                           # una vez, para que baje LVGL
+brew install sdl2                      # once (or your OS's SDL2 package)
+idf.py build                           # once, so LVGL gets downloaded
 cd sim && cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
 ./build/sen66_sim
 ```
 
-Opciones útiles:
+Useful options:
 
 ```bash
-./build/sen66_sim --lang de            # en aleman
-./build/sen66_sim --page 2             # abre en una pagina concreta
-./build/sen66_sim --scenario bad       # aire malo
-./build/sen66_sim --warp 60             # el tiempo corre 60x
-./build/sen66_sim --offset 2400         # adelanta la fase del ciclo
-./build/sen66_sim --shots /tmp/caps 5   # 5 capturas BMP y sale
+./build/sen66_sim --lang en            # in English
+./build/sen66_sim --page 2             # open on a specific page
+./build/sen66_sim --scenario bad       # bad air
+./build/sen66_sim --warp 60            # time runs 60x
+./build/sen66_sim --offset 2400        # move the cycle phase forward
+./build/sen66_sim --shots /tmp/caps 5  # 5 BMP captures and exit
 ```
 
-## Ajustes (panel web)
+## Settings (web panel)
 
-Red y MQTT, nombre en HA, idioma, zona horaria y NTP, brillo normal y
-atenuado, tiempo hasta atenuar, segundos por página, páginas visibles
-(máscara de bits), ventana de las gráficas, corrección de temperatura,
-altitud, autocalibración del CO₂ y el **aviso sonoro**: activarlo, el umbral
-al que salta, el umbral al que se calla y el volumen.
+Network and MQTT, name in HA, language, time zone and NTP, normal and dimmed
+brightness, time until dimming, visible pages, chart time window, temperature
+correction, altitude, CO₂ automatic self-calibration, noise calibration, and
+the **sound alerts** (a rule per reading, the VOC jump, the volume and the
+alarm sound; see [Sound alerts](#sound-alerts)), and the fan smart plug (see
+[Fan smart plug](#fan-smart-plug-tp-link-tapo)).
 
-Los dos umbrales del aviso no son el mismo número a propósito. Salta al
-subir de `alarm_co2_ppm` y no se calla hasta bajar de `alarm_clear_ppm`, y
-esa diferencia es lo que evita que pite sin parar cuando el CO₂ se queda
-rondando el límite. Si guardas el de callar por encima del de avisar, el
-panel lo baja solo y lo dice en el log.
+On save, **the device restarts**: it is the clean way to apply network,
+MQTT, pages and the sensor's own settings all at once, with nothing
+half-applied. Brightness is applied instantly.
 
-Al guardar, **el aparato se reinicia**: es la forma limpia de aplicar de una
-vez la red, el MQTT, las páginas y los ajustes del propio sensor, sin quedarse
-a medias. El brillo sí se aplica al instante.
+There are also buttons to **clean the sensor fan**, **test the speaker**,
+**restart**, and **upload a `.bin`** to update over OTA. The fan clean also
+runs **automatically once a week**, as Sensirion recommends; the date of the
+last one is stored in NVS so restarting does not reset the count.
 
-También hay botones para **limpiar el ventilador** del sensor, para **probar
-el altavoz** y para **subir un `.bin`** y actualizar por OTA. La limpieza
-además se lanza **sola una vez por semana**, que es lo que recomienda
-Sensirion; la fecha de la última se guarda en NVS para que reiniciar no
-reinicie la cuenta.
+Settings can be **backed up** to a JSON file (optionally including passwords)
+and restored from it.
 
-### Recalibrar el CO₂
+### Recalibrating CO₂
 
-En Mantenimiento hay un botón para forzar la calibración del CO₂ contra una
-referencia conocida. **Solo tiene sentido con una referencia de verdad**: el
-aire libre son unos 420 ppm, así que se saca el aparato fuera, lejos de
-personas, se deja medir cinco minutos y se recalibra a 420. Con un número
-inventado se estropea la medida en vez de arreglarla, **y queda guardado en
-la EEPROM del sensor**.
+Under Maintenance there is a button to force a CO₂ calibration against a
+known reference. **It only makes sense with a real reference**: outdoor air
+is about 420 ppm, so take the device outside, away from people, let it
+measure for five minutes and recalibrate to 420. A made-up number ruins the
+measurement instead of fixing it, **and it is stored in the sensor's
+EEPROM**.
 
-No suele hacer falta: la autocalibración automática está activada y se ajusta
-sola si el aparato ve aire fresco de vez en cuando.
+It is not usually needed: automatic self-calibration is enabled and adjusts
+by itself if the device sees fresh air now and then.
 
-Por dentro, el panel solo *pide* la recalibración; quien la ejecuta es la
-tarea del sensor, porque el comando exige la medición parada y hacer el
-stop/start desde el hilo del servidor chocaría con la lectura de cada
-segundo. El aprendizaje del VOC se guarda antes de parar y se devuelve
-después, para no tirar días de aprendizaje por una recalibración. El
-resultado (la corrección aplicada, en ppm) aparece en el propio panel.
+Internally, the panel only *requests* the recalibration; the sensor task runs
+it, because the command requires measurement stopped, and doing the
+stop/start from the server thread would clash with the once-a-second reading.
+The VOC learning is saved before stopping and restored after, so a
+recalibration does not throw away days of learning. The result (the
+correction applied, in ppm) appears in the panel.
 
-### Sobre la seguridad del panel
+### About the panel's security
 
-**El panel web no tiene contraseña, y es a propósito.** Cualquiera en tu red
-local puede cambiar los ajustes, reiniciarlo y **subirle firmware por
-`/api/ota`**. Para un aparato doméstico en una red de confianza es un
-compromiso razonable —y hace que actualizarlo sea trivial—, pero conviene
-saberlo: si tu WiFi tiene invitados o cacharros poco fiables, esto es una
-puerta abierta.
+**The web panel has no password, on purpose.** Anyone on your local network
+can change the settings, restart it and **upload firmware via `/api/ota`**.
+For a home device on a trusted network that is a reasonable compromise, and
+it makes updating trivial, but be aware of it: if your WiFi has guests or
+untrustworthy devices, this is an open door. Never expose it to the internet.
 
-## Puesta a punto del sensor
+## Setting up the sensor
 
-- **Los índices VOC y NOx necesitan tiempo.** Son índices adaptativos: el
-  sensor aprende el ambiente habitual y lo sitúa en 100 (VOC) y 1 (NOx). Las
-  primeras horas los valores no significan gran cosa.
-- **La temperatura leerá alto**, porque el sensor está dentro de una carcasa
-  junto a electrónica que calienta. Se compara con un termómetro de referencia
-  y se mete la diferencia en "Corrección de temperatura": el offset se programa
-  **dentro del SEN66**, así que corrige también la humedad relativa.
+- **The VOC and NOx indices need time.** They are adaptive indices: the
+  sensor learns the usual air and places it at 100 (VOC) and 1 (NOx). For the
+  first hours the values do not mean much. The learned state is saved every
+  hour and restored on boot.
+- **Temperature may read high**, because the sensor sits in a case next to
+  electronics that get warm. Compare with a reference thermometer and enter
+  the difference in "Temperature correction": the offset is programmed
+  **inside the SEN66**, so it also corrects relative humidity.
 
-  Pero antes de aplicar nada, léete [Sobre medir el
-  desvío](#sobre-medir-el-desvío): es fácil corregir de más.
-- **Altitud**: afecta a la medida de CO₂. Poner los metros del sitio.
-- **Autocalibración del CO₂ (ASC)**: activada por defecto. Asume que el
-  aparato ve aire fresco (~400 ppm) de forma regular. En una habitación que
-  nunca se ventila conviene desactivarla y hacer una recalibración forzada al
-  aire libre.
+  But before applying anything, read [About measuring the
+  error](#about-measuring-the-error): it is easy to over-correct.
+- **Altitude** affects the CO₂ measurement. Enter your site's height in metres.
+- **CO₂ automatic self-calibration (ASC)**: enabled by default. It assumes the
+  device regularly sees fresh air (~400 ppm). In a room that is never aired,
+  disable it and do a forced recalibration outdoors.
 
-### El sonometro
+### The sound meter
 
-La placa lleva **dos microfonos**, que no cuelgan del ES8311 (ese es solo
-salida) sino de un **ES7210** aparte, en `0x40`. El ruido entra como una
-metrica mas, asi que hereda historial, graficas, panel web y descubrimiento
-de Home Assistant sin nada especifico; lo unico propio es el driver y el paso
-a decibelios. **No cuenta para el semaforo global**: no es calidad del aire.
+The board has **two microphones**, which do not hang off the ES8311 (that one
+is output only) but off a separate **ES7210** at `0x40`. Noise comes in as one
+more metric, so it inherits history, charts, the web panel and Home Assistant
+discovery with nothing special; the only specific parts are the driver and
+the conversion to decibels. **It does not count towards the overall traffic
+light**: it is not air quality.
 
-**El nivel esta calibrado** (09-09-2026). Del microfono sale un nivel a fondo
-de escala (dBFS, siempre negativo); pasarlo a dB SPL exige la sensibilidad del
-micro y la ganancia del codec, y eso se mide, no se deduce. El desfase por
-defecto es **112 dB**, y sale de dos anclajes con una app de sonometro del
-movil pegada al aparato, promediando en energia una ventana de cada uno:
+**The level is calibrated** (09-09-2026). The microphone gives a level
+relative to full scale (dBFS, always negative); converting to dB SPL needs
+the mic sensitivity and the codec gain, and that is measured, not derived.
+The default offset is **112 dB**, from two anchor points against a phone
+sound-meter app held against the device, energy-averaging one window of each:
 
-| | referencia | monitor | desfase |
+| | reference | monitor | offset |
 |---|---|---|---|
-| ambiente | 54,6 dB | −57,8 dBFS | 112,4 |
-| musica | 64,2 dB | −48,1 dBFS | 112,2 |
+| ambient | 54.6 dB | −57.8 dBFS | 112.4 |
+| music | 64.2 dB | −48.1 dBFS | 112.2 |
 
-Dos decimas de diferencia en un rango de 10 dB: **es un desplazamiento
-constante, no una pendiente**, que es justo lo que un solo numero puede
-corregir. Comprobarlo era el objetivo de usar dos niveles y no uno — con el
-CO2 el desvio resulto ser de pendiente y ahi ningun offset sirve.
+Two tenths of difference over a 10 dB range: **it is a constant offset, not a
+slope**, which is exactly what a single number can correct. Checking that was
+the point of using two levels and not one; with CO₂ the error turned out to
+be a slope, and there no offset helps.
 
-Dos avisos honestos. La referencia es un movil, no un sonometro de clase 2:
-el cero puede estar corrido un par de dB, igual para todos. Y hay que promediar
-ventanas de decenas de segundos en los dos lados a la vez; con musica, dos
-lecturas instantaneas separadas por unos segundos llegaron a dar desfases de 95
-y 111. El campo "Calibracion del ruido" del panel permite reajustarlo contra un
-patron mejor.
+Two honest caveats. The reference is a phone, not a class 2 sound meter: the
+zero may be off by a couple of dB, equally for everyone. And you must average
+windows of tens of seconds on both sides at the same time; with music, two
+instantaneous readings a few seconds apart gave offsets of 95 and 111. The
+"Noise calibration" field in the panel lets you readjust it against a better
+reference.
 
-**Lo que NO sirve para calibrar esto es otro medidor domestico de la casa.**
-Se intento contra un Qingping y no hay manera: en 1.983 muestras emparejadas la
-correlacion es de 0,583, y en la prueba final el monitor llego a −41,6 dBFS
-(26 dB sobre su suelo) mientras el Qingping seguia clavado en sus 36 dB estando
-vivo. El CO2 y la temperatura se igualan en una habitacion; **el ruido no**,
-depende de donde este cada aparato. Sobre esa comparacion inservible se estimo
-antes un desfase de 102, que era falso.
+**Another home monitor is no use for calibrating this.** It was tried against
+a Qingping and it does not work: over 1,983 paired samples the correlation is
+0.583, and in the final test the monitor reached −41.6 dBFS (26 dB above its
+floor) while the Qingping stayed stuck at 36 dB despite being alive. CO₂ and
+temperature even out across a room; **noise does not**, it depends on where
+each device is. An offset of 102 was estimated earlier from that useless
+comparison, and it was wrong.
 
-**El numero es instantaneo, no un promedio.** Lo que se publica es el RMS de
-los ultimos 125 ms tal cual, la ponderacion "rapida" de un sonometro. Salta
-mucho: en una misma ventana de sala en silencio va de −69 a −55 dBFS. No es
-comparable con lo que da un medidor domestico que promedia por minutos — de
-ahi que este pueda marcar 53 dB mientras otro en la misma mesa marca 37 sin
-que ninguno de los dos este mal. Un pico corto sube a uno y al otro no.
+**The number is instantaneous, not an average.** What is published is the RMS
+of the last 125 ms as-is, a sound meter's "fast" weighting. It jumps a lot: in
+one quiet-room window it goes from −69 to −55 dBFS. It is not comparable with
+a home monitor that averages over minutes, which is why this one can read
+53 dB while another on the same table reads 37 without either being wrong.
 
-**El suelo del aparato esta en unos 43 dB** (−69,2 dBFS medido con el
-ventilador parado). Por debajo de eso no distingue: da su propio ruido.
+**The device's floor is about 43 dB** (−69.2 dBFS measured with the fan
+stopped). Below that it cannot tell anything apart: it reads its own noise.
 
-**Y no lleva ponderacion A.** El calculo es el RMS crudo de la señal; un
-sonometro, una app de movil o el Qingping aplican la curva A, que descarta los
-graves porque el oido tampoco los oye. Con musica, de banda ancha, la
-diferencia es pequeña — de ahi que a 75 dB coincidiera con el Qingping dentro
-de 2 dB. En una habitacion en silencio lo que queda es justo grave (nevera,
-trafico lejano, la fuente de alimentacion) y ahi la curva A resta facilmente
-10-15 dB.
+**And there is no A-weighting.** The calculation is the raw RMS of the
+signal; a sound meter, a phone app or the Qingping apply the A curve, which
+discards low frequencies because the ear does not hear them either. With
+broadband music the difference is small, which is why at 75 dB it matched the
+Qingping within 2 dB. In a quiet room what remains is mostly low frequency
+(fridge, distant traffic, the power supply), and there the A curve easily
+takes off 10-15 dB.
 
-Asi que el exceso en silencio tiene **dos causas candidatas**, el suelo del
-micro y la falta de ponderacion, y con estos datos no se pueden separar: una
-app de movil marcaba 28 dB de minimo donde el monitor no baja de 43. Da igual
-cual mande, la conclusion practica es la misma: **por debajo de ~50 dB el
-numero no vale**, y de 55 para arriba si. Anadir ponderacion A al filtro de
-`mic.c` es el siguiente paso si algun dia importa el rango bajo.
+So the excess in silence has **two candidate causes**, the mic floor and the
+lack of weighting, and they cannot be separated with this data: a phone app
+showed a minimum of 28 dB where the monitor never goes below 43. Whichever
+dominates, the practical conclusion is the same: **below ~50 dB the number is
+not meaningful**, and from 55 up it is. Adding A-weighting to the filter in
+`mic.c` is the next step if the low range ever matters.
 
-**Sobre el ventilador del SEN66**, que esta dentro de la misma carcasa: la
-sospecha razonable era que fijara el suelo de ruido. Se midio parando la
-medicion (`/api/fan`) y comparando. **Primer intento (ago-2026), fallido**:
-con ventanas cortas salio que girando se media MENOS que parado, que es
-imposible; lo mandaba la variacion de la sala.
+**About the SEN66 fan**, which is inside the same case: the reasonable
+suspicion was that it set the noise floor. It was measured by stopping
+measurement (`/api/fan`) and comparing. **First attempt (Aug 2026), failed**:
+with short windows it came out quieter running than stopped, which is
+impossible; room variation dominated.
 
-**Segundo intento (09-09-2026), con cifra**: ocho ventanas de 45 s alternando
-ON y OFF, mirando el **minimo**, que es la estadistica que vale para un suelo
-(la media energetica la mandan los picos de la sala, no el aparato).
+**Second attempt (09-09-2026), with a figure**: eight 45 s windows alternating
+ON and OFF, looking at the **minimum**, which is the right statistic for a
+floor (the energy mean is driven by room peaks, not the device).
 
-| | minimos, dBFS | media | rango |
+| | minima, dBFS | mean | range |
 |---|---|---|---|
-| ventilador ON | −68,0 −68,0 −68,4 −69,1 −69,3 | −68,6 | 1,3 |
-| ventilador OFF | −69,2 −69,6 −69,6 | **−69,5** | **0,4** |
+| fan ON | −68.0 −68.0 −68.4 −69.1 −69.3 | −68.6 | 1.3 |
+| fan OFF | −69.2 −69.6 −69.6 | **−69.5** | **0.4** |
 
-**Los tres OFF caen por debajo de los cinco ON**, y ademas son mucho mas
-repetibles entre si — justo lo que se espera si al parar el ventilador queda
-solo el ruido propio del micro. Despejando, el ventilador solo esta en unos
-**36 dB SPL**: quince por debajo de lo que marca una habitacion normal.
+**All three OFF windows fall below all five ON**, and they are also much more
+repeatable, which is what you expect if stopping the fan leaves only the
+microphone's own noise. Solving for it, the fan alone is about **36 dB SPL**:
+fifteen below a normal room.
 
-**Conclusion: es real pero irrelevante**, no "inaudible por falta de metodo"
-como se cerro la primera vez. Con honestidad: la diferencia son 0,9 dB y los
-propios ON varian 1,3 dB entre ventanas, o sea que sigue rozando el limite de
-lo que el metodo resuelve. Lo que ya no falla es el signo.
+**Conclusion: real but irrelevant.** Honestly, the difference is 0.9 dB and
+the ON windows themselves vary by 1.3 dB, so it is still near the limit of
+what the method resolves. What no longer fails is the sign.
 
-### La carcasa y el aire
+### The case and airflow
 
-El SEN66 tiene **dos entradas y una salida**, las tres en la misma cara: el
-hueco cuadrado y la membrana redonda son las entradas, y el ventilador es la
-salida. Sensirion pide dos cosas que no se cumplen solo con "no taparlas"
-([guía mecánica](https://sensirion.com/media/documents/EA641247/6977159F/PS_AN_SEN6x_Mechanical_Design_and_Assembly_Guidelines_D1.pdf)):
+The SEN66 has **two inlets and one outlet**, all on the same face: the square
+opening and the round membrane are the inlets, and the fan is the outlet.
+Sensirion asks for two things that "do not cover them" alone does not achieve
+([mechanical guide](https://sensirion.com/media/documents/EA641247/6977159F/PS_AN_SEN6x_Mechanical_Design_and_Assembly_Guidelines_D1.pdf)):
 
-- **Separar la salida de las entradas**, o el sensor acaba midiendo el aire
-  que él mismo acaba de expulsar.
-- **Aislar las tres del interior de la carcasa**, o el ventilador aspira aire
-  de dentro del aparato, caliente por el ESP32 y la pantalla, en vez de aire
-  de la habitación.
+- **Separate the outlet from the inlets**, or the sensor ends up measuring the
+  air it has just blown out.
+- **Isolate all three from the inside of the case**, or the fan pulls air from
+  inside the device, warmed by the ESP32 and the screen, instead of room air.
 
-Si añades conductos, las áreas mínimas son **56 mm² por entrada y 148 mm² en
-la salida**. Y la única orientación desaconsejada es con los agujeros **hacia
-arriba**: cae polvo dentro y el sensor envejece antes.
+If you add ducts, the minimum areas are **56 mm² per inlet and 148 mm² at the
+outlet**. The only orientation to avoid is with the openings **facing up**:
+dust falls in and the sensor ages faster.
 
-**La carcasa AirRing cumple las dos, y está comprobado midiendo**, que es la
-única forma de saberlo:
+**The AirRing case meets both, verified by measurement**, which is the only
+way to know:
 
-- *No aspira de dentro*: la temperatura queda a **+0,4 °C** de un termómetro
-  independiente. Si el aire viniera del interior serían varios grados.
-- *No recircula*: se enciende un incienso al lado y se cronometra la bajada de
-  PM2.5 contra un sensor de referencia. Constante de bajada **9,7 min frente a
-  8,7** del otro aparato. Si reinspirara su salida, su cola sería mucho más
-  larga que la de la habitación.
+- *It does not draw from inside*: the temperature is **+0.4 °C** from an
+  independent thermometer. If the air came from inside it would be several
+  degrees.
+- *It does not recirculate*: an incense stick is lit nearby and the PM2.5
+  decay is timed against a reference sensor. Decay time constant **9.7 min
+  versus 8.7** for the other device. If it re-breathed its own outlet, its
+  tail would be much longer than the room's.
 
-### Sobre medir el desvío
+### About measuring the error
 
-Aquí van 22 horas de medidas reales contra un Qingping Air Monitor 2 y un
-termómetro independiente, los tres juntos en la misma mesa. Sirven de aviso,
-porque cada paso del camino invitaba a corregir algo que no había que corregir.
+Here are 22 hours of real measurements against a Qingping Air Monitor 2 and
+an independent thermometer, all three together on the same table. They serve
+as a warning, because every step invited correcting something that did not
+need correcting.
 
-**Dos aparatos dan la diferencia, nunca quién acierta.** Doce horas contra el
-Qingping daban +1,05 °C y −8,4 % de humedad, muy constantes, y la conclusión
-obvia era meter −1,1 °C. Un tercer termómetro entre los dos lo desmontó:
-marcaba 26,1 °C y 56 %, o sea el SEN66 a **+0,4 °C** y el Qingping a −0,4 °C.
-El descuadre de humedad era **del Qingping** (+8,9 %), no del SEN66. Alinear
-uno con otro solo habría propagado el error del que se toma como patrón.
+**Two devices give you the difference, never who is right.** Twelve hours
+against the Qingping gave +1.05 °C and −8.4 % humidity, very constant, and the
+obvious conclusion was to enter −1.1 °C. A third thermometer between the two
+debunked it: it read 26.1 °C and 56 %, putting the SEN66 at **+0.4 °C** and the
+Qingping at −0.4 °C. The humidity mismatch was **the Qingping's** (+8.9 %), not
+the SEN66's. Aligning one with the other would only have propagated the error
+of whichever was taken as the reference.
 
-**Un día entero, no unas horas.** Esa diferencia de temperatura tan estable lo
-era porque solo había datos diurnos. Con el ciclo completo va de **+0,20 a
-+1,30 °C**: de madrugada se estrecha porque el otro aparato se calienta y el
-SEN66 no. Varía tanto como valdría la corrección, así que un offset fijo
-acierta a una hora y falla a otra.
+**A whole day, not a few hours.** That temperature difference was so stable
+only because there was only daytime data. Over the full cycle it ranges from
+**+0.20 to +1.30 °C**: overnight it narrows because the other device warms up
+and the SEN66 does not. It varies as much as the correction would be worth,
+so a fixed offset is right at one time of day and wrong at another.
 
-**Comprobar a varias concentraciones.** De tarde el SEN66 marcaba 44 ppm menos
-de CO₂ que el Qingping y parecía un error claro. Con la noche entera se ve que
-no es un desplazamiento sino **pendiente**:
+**Check at several concentrations.** In the afternoon the SEN66 read 44 ppm
+less CO₂ than the Qingping and it looked like a clear error. Over a whole
+night it turns out not to be an offset but a **slope**:
 
-| CO₂ (Qingping) | SEN66 | diferencia |
+| CO₂ (Qingping) | SEN66 | difference |
 |---|---|---|
 | 451 | 407 | −44 |
 | 545 | 517 | −28 |
@@ -524,90 +687,600 @@ no es un desplazamiento sino **pendiente**:
 | 731 | 752 | +22 |
 | 811 | 836 | +24 |
 
-`SEN66 = 1,20 × Qingping − 138`, y **se cruzan en 675 ppm**. Ninguno de los dos
-está "mal": tienen ganancias distintas y coinciden en el punto de cruce. Con
-datos de un solo tramo, cualquiera de los dos parece el equivocado.
+`SEN66 = 1.20 × Qingping − 138`, and **they cross at 675 ppm**. Neither is
+"wrong": they have different gains and agree at the crossing point. With data
+from a single stretch, either one looks like the faulty one.
 
-**No confundir un sensor bien calibrado con uno anclado.** El SEN66 pasó cinco
-horas de tarde clavado en 403 ppm, que es sospechosamente la línea base del
-aire exterior, y parecía que la autocalibración le había fijado el cero
-demasiado abajo. La curva nocturna lo aclaró: 403 → 500 → 642 → 720 → **831 al
-amanecer**, la subida de manual de un cuarto cerrado con gente durmiendo. La
-tarde estaba ventilada de verdad y el sensor la siguió.
+**Do not confuse a well-calibrated sensor with a stuck one.** The SEN66 spent
+five afternoon hours pinned at 403 ppm, suspiciously the outdoor baseline, and
+it looked as though self-calibration had set its zero too low. The night curve
+settled it: 403 → 500 → 642 → 720 → **831 at dawn**, the textbook rise of a
+closed room with people asleep. The afternoon really was well ventilated and
+the sensor followed it.
 
-**Conclusión: en este aparato no se aplica ningún offset.** Los +0,4 °C contra
-la referencia caben dentro de la tolerancia del propio SEN66 (±0,5 °C), y la
-diferencia ni siquiera es constante. Corregir eso sería ajustar a ruido, con el
-agravante de que un offset se olvida y se queda ahí para siempre.
+**Conclusion: no offset is applied on this device.** The +0.4 °C against the
+reference is within the SEN66's own tolerance (±0.5 °C), and the difference is
+not even constant. Correcting it would be fitting to noise, with the added
+problem that an offset gets forgotten and stays there forever.
 
-## Estructura
+## Structure
 
 ```
 main/
-  app_main.c      orden de arranque, tareas y reloj
-  board.h         pinout verificado de la placa (no re-derivar)
-  display.c       CO5300 por QSPI + CST9217 + port de LVGL
-  sen66.c         driver I2C del sensor (bus propio, CRC-8, autodetección)
-  air.c           lógica pura: métricas, umbrales, niveles, colores
-  history.c       histórico circular de 24 h en PSRAM
-  ui.c            las cinco páginas (solo LVGL, sin ESP-IDF)
-  net.c           WiFi estación + portal + SNTP
-  ha_mqtt.c       autodescubrimiento y publicación
-  webcfg.c        servidor web, API JSON y OTA
-  settings.c      persistencia en NVS
-  rtc_pcf85063.c  RTC (hora real sin red)
-sim/              simulador SDL2 que reutiliza air.c, history.c y ui.c
+  app_main.c      boot order, tasks, clock and sound alerts
+  alarm.c         pure alarm logic: rule table, hysteresis, VOC jump detector (fork)
+  alarm_config.h  alarm sound defaults and limits (fork)
+  board.h         verified board pinout (do not re-derive)
+  display.c       CO5300 over QSPI + CST9217 + LVGL port
+  sen66.c         sensor I2C driver (own bus, CRC-8, auto-detection)
+  air.c           pure logic: metrics, thresholds, levels, colours
+  history.c       24 h circular history in PSRAM
+  ui.c            the screen pages (LVGL only, no ESP-IDF)
+  net.c           WiFi station + portal + SNTP
+  ha_mqtt.c       auto-discovery and publishing
+  webcfg.c        web server, JSON API, history CSV and OTA
+  tapo.c          TP-Link Tapo plug control over the LAN (fork)
+  tapo_klap.c     the plug's KLAP encryption (fork)
+  settings.c      persistence in NVS
+  sound.c         speaker (ES8311)
+  mic.c           microphones (ES7210) for the noise level
+  rtc_pcf85063.c  RTC (real time without a network)
+sim/              SDL2 simulator that reuses air.c, history.c and ui.c
+test/             host tests: test_alarm.c, and host/run.sh (fork)
 ```
 
-`air.c`, `history.c` y `ui.c` no incluyen nada de ESP-IDF: es lo que permite
-compilarlos igual en el PC.
+`air.c`, `alarm.c`, `history.c` and `ui.c` include nothing from ESP-IDF:
+that is what lets them compile unchanged on a PC.
 
-## Estado
+## Status
 
-Compila limpio (ESP-IDF 5.5.2, 1,5 MB, sin warnings) y la UI está verificada
-en el simulador página a página. **Todavía no se ha probado contra hardware
-real** — el SEN66 está de camino. Al montarlo queda por ajustar la rotación
-de pantalla `BOARD_LCD_ROTATION` según cómo quede el USB-C en la carcasa.
+Upstream reports a clean build (ESP-IDF 5.5.2, 1.5 MB, no warnings) and the
+firmware has been run on real hardware (see CLAUDE.md for what was verified).
+This fork's changes have been unit-tested on a PC (alarm logic, history CSV
+endpoint, web panel JavaScript) but **not yet built with ESP-IDF or run on the
+device**.
 
-## Licencia
+## Licence
 
-**[PolyForm Noncommercial 1.0.0](LICENSE).** Puedes usarlo, modificarlo y
-compartirlo libremente **para cualquier fin no comercial**: uso personal,
-investigación, docencia, organizaciones sin ánimo de lucro. Lo que no puedes
-es venderlo ni usarlo dentro de un producto o servicio de pago.
+**[PolyForm Noncommercial 1.0.0](LICENSE).** You can use, modify and share it
+freely **for any non-commercial purpose**: personal use, research, teaching,
+non-profit organisations. You cannot sell it or use it inside a paid product
+or service.
 
-Conviene decirlo claro: **esto no es software libre** en el sentido de la OSI,
-precisamente porque restringe el uso comercial. Es una decisión deliberada.
-Si quieres usarlo comercialmente, escribe y lo hablamos.
+To be clear: **this is not free software** in the OSI sense, precisely because
+it restricts commercial use. That is a deliberate decision by the original
+author.
 
-Y sin garantía de ninguna clase: es un proyecto doméstico, **no un instrumento
-de medida certificado**. No lo uses para nada donde la salud de alguien
-dependa del número que muestre.
+And no warranty of any kind: it is a home project, **not a certified
+measuring instrument**. Do not use it for anything where someone's health
+depends on the number it shows.
 
-### Lo que no cubre esa licencia
+### What that licence does not cover
 
-- Las **fuentes** de `main/fonts/` derivan de Montserrat y siguen bajo
+- The **fonts** in `main/fonts/` derive from Montserrat and remain under
   [SIL OFL 1.1](main/fonts/NOTICE.md).
-- Las **dependencias** (ESP-IDF, LVGL, los componentes de Espressif y
-  Waveshare) mantienen las suyas, que son permisivas.
-- Si algún día hay **modelo 3D** para imprimir, irá con su propia licencia:
-  Creative Commons desaconseja expresamente sus licencias para software, y
-  al revés PolyForm no está pensada para objetos físicos.
+- The **dependencies** (ESP-IDF, LVGL, the Espressif and Waveshare
+  components) keep their own, permissive licences.
+- The **3D model** for printing has its own licence on MakerWorld.
 
-## Agradecimientos
+## Acknowledgements
 
-- **[PowerDot Air](https://makerworld.com/es/models/3029930-powerdot-air-home-assistant-air-sensor)**
-  de Scoolt96, sobre la Waveshare 1.46" LCD, del que salió la idea. Su
-  firmware es cerrado, así que aquí no hay una línea suya: esto es una
-  implementación propia para otra pantalla.
-- **Sensirion**, por publicar sus drivers con documentación de verdad. El
-  protocolo del SEN66 de este firmware está verificado contra
+- **[socquique](https://github.com/socquique/Monitor-SEN66)**, the original
+  author of this firmware and the AirRing case.
+- Scoolt96's **[PowerDot Air](https://makerworld.com/es/models/3029930-powerdot-air-home-assistant-air-sensor)**,
+  on the Waveshare 1.46" LCD, where the idea came from. Its firmware is
+  closed, so there is not a line of it here: this is an independent
+  implementation for a different screen.
+- **Sensirion**, for publishing its drivers with real documentation. This
+  firmware's SEN66 protocol is verified against
   [raspberry-pi-i2c-sen66](https://github.com/Sensirion/raspberry-pi-i2c-sen66).
-- **Espressif**, por ESP-IDF y por el componente
-  [es8311](https://components.espressif.com/components/espressif/es8311), del
-  que se copió la secuencia de registros del códec de audio (usa la API
-  antigua de I2C, así que aquí va reescrita sobre la nueva).
-- **Waveshare**, por publicar la
-  [referencia de hardware](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75)
-  de la placa. Ojo: el orden de pines del header que da NO coincide con la
-  serigrafía; manda el cobre.
+- **Espressif**, for ESP-IDF and the
+  [es8311](https://components.espressif.com/components/espressif/es8311)
+  component, from which the audio codec's register sequence was copied (it
+  uses the old I2C API, so here it is rewritten on the new one).
+- **Waveshare**, for publishing the board's
+  [hardware reference](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75).
+  Careful: the header pin order it gives does NOT match the silkscreen; the
+  copper wins.
+
+## Changelog
+
+All notable changes in this fork are recorded here, newest first. The format
+follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+**Upstream base:** [socquique/Monitor-SEN66](https://github.com/socquique/Monitor-SEN66)
+at version **1.7.3** (`main/version.h`), taken as a source snapshot (ZIP, no
+git history) in December 2026. To see exactly what this fork changed, diff
+against upstream 1.7.3.
+
+### [1.7.3-fork.5] - 2026-12-09
+
+Small batch on top of fork.4. Still never built or flashed.
+
+#### Changed
+
+- **Units next to every reading on the screen.** *Why:* the owner noticed the
+  idle view and the page minis showed bare numbers ("20" instead of "20 C").
+  The ring pages already had the unit under the big number; now the idle
+  view's nine values (and its noise value, hidden while the microphones are
+  off), the summary's four minis and the PM page's PM1.0/PM4.0/PM10 all show
+  the number with a smaller grey unit beside it, e.g. `21.3 C`, `612 ppm`,
+  `8.4 ug/m3`, `97 idx`. The summary minis used to carry the unit in the name
+  label ("CO2 ppm"); the name is now just the name. Done with one helper,
+  `value_unit_create()`: a flex row sized to its content, so the pair stays
+  centred as the number changes width. ASCII only, as before (the fonts have
+  no degree sign or micro sign). `main/ui.c`.
+- **Readings of 100 or more drop their decimal** on screen (`fmt_value`).
+  *Why:* PM numbers like `123.4` plus `ug/m3` would collide on the PM page,
+  and a tenth is far below the sensor's PM accuracy (+-5 ug/m3 +5 %). MQTT and
+  the web panel are unchanged. `main/ui.c`.
+- **Web panel:** VOC and NOx show "index" as their unit in "Right now"; the
+  History chart labels its top value and the range text with the unit (PM4.0
+  was missing from the unit table and would have shown "undefined").
+  `main/webcfg.c`.
+- **Install guide: new "Simulator" and "Automatic checks" parts** (the
+  docx in the delivery zip). *Why:* the owner did not know how to run the
+  simulator. On Windows 11 the route is WSL (Ubuntu) with `build-essential`,
+  `cmake` and `libsdl2-dev`, building from `/mnt/c/...` after one Windows
+  `idf.py build`.
+- **`.gitattributes`** (new): `*.sh` and `*.py` keep LF line endings, so
+  `test/host/run.sh` and `fake_tapo_plug.py` still run in WSL after a clone
+  with Git for Windows' default CRLF conversion.
+- `sim/main.c`: the usage text said `--page 0-4`; there are six pages, 0-5.
+- `APP_VERSION` is `1.7.3-fork.5`.
+- `test/host/lvgl_sig/lvgl.h`: added the LVGL 9 flex and `pad_column`
+  signatures so the ui.c type check covers the new helper.
+
+### [1.7.3-fork.4] - 2026-12-09
+
+Fourth batch. Still never built or flashed. The owner has now run UPSTREAM
+1.7.3 on the real device (screen, touch, SEN66, fan and speaker all work).
+
+#### Changed
+
+- **Screen buffer moved to PSRAM, sent through small internal DMA strips.**
+  LVGL now draws into a full-height buffer in PSRAM (about 424 KB of the 8 MB)
+  instead of an internal DMA buffer of up to 144 KB. Because SPI DMA cannot
+  read PSRAM (upstream tried it: transmit failure and watchdog), a wrapper
+  around the panel's `draw_bitmap` copies each flush to the panel in 16-row
+  strips through two internal DMA buffers (about 29 KB in total), copying the
+  next strip while the previous one is sent. ESP-IDF's SPI panel I/O waits for
+  queued colour transfers before every window command, which is what makes
+  reusing the two slots safe. *Why:* frees roughly 60 KB of internal RAM
+  (only ~42 KB was left after boot), which the planned Bambu Cloud TLS
+  connection will need. Same technique as PrintSphere's driver for this board.
+  If the old path is needed, set `DISPLAY_PSRAM_BUFFER` to 0 in
+  `main/display.c`; it also falls back automatically if the strips cannot be
+  allocated. Risk: drawing into PSRAM is slower than internal RAM; the owner
+  will report if the screen feels slower. `main/display.c`.
+- **Dynamic CPU frequency scaling** (80-240 MHz, light sleep off) via
+  `esp_pm_configure()` and `CONFIG_PM_ENABLE`. Saves power when idle. Little
+  effect while the I2S channels are enabled (the microphones and the speaker
+  clocks keep the clock at maximum), more once the microphone path is
+  switched off. `main/app_main.c`, `sdkconfig.defaults`,
+  `main/CMakeLists.txt`.
+- **Microphones off** (new build switch `FEATURE_MICROPHONE` in
+  `main/fork_features.h`, set to 0). *Why:* the owner has no use for the sound
+  meter. With it off: `mic_init()` is not called; the I2S receive channel is
+  not created; the transmit channel runs only while a sound plays (upstream's
+  behaviour before the sound meter existed), so the CPU clock can scale down
+  between alerts; the noise page is hidden (bit 5 of `pages_mask` masked at
+  boot, falling back to the summary page if nothing else is enabled); the
+  idle view hides its noise value (`ui_config_t.show_idle_noise`); Home
+  Assistant gets no noise sensor; the web panel drops noise from "Right now",
+  the alarm table, the History metrics, the visible-pages list and the noise
+  calibration field. Settings keep the noise fields, so switching it back on
+  restores everything. Files: `main/fork_features.h` (new), `main/sound.c`,
+  `main/app_main.c`, `main/ui.c`, `main/ui.h`, `main/ha_mqtt.c`,
+  `main/webcfg.c`, `test/host/pagetest.js`. The header is not called
+  `features.h` because that name shadows glibc's and newlib's own header
+  (the host build broke on it, which is how it was found).
+- `APP_VERSION` is `1.7.3-fork.4`.
+- New host test `test/host/harness_stage.c` (run by `test/host/run.sh`):
+  500 random flush areas through the real staging code to a fake panel.
+
+#### Verification status
+
+- Host test passes: every pixel arrives unchanged, strips are at most 16
+  rows, 2 px aligned, and consecutive strips use different buffers.
+- Not compiled for the device, not run on it. The staging wrapper follows `esp_lcd_panel_t` as
+  defined in ESP-IDF 5.5 and the waiting behaviour of
+  `esp_lcd_panel_io_spi.c` 5.5, both read from the ESP-IDF source.
+- Check on the device: the boot log line "LVGL buffer in PSRAM" and the free
+  internal heap in "boot complete" (expect roughly 60 KB more than before);
+  no green lines or tearing at strip edges; animations and page swipes as
+  smooth as on upstream.
+
+### [1.7.3-fork.3] - 2026-12-08
+
+Third batch, same day, still never built or flashed.
+
+#### Added
+
+- **Fan smart plug control (TP-Link Tapo, e.g. P100) from the web panel.**
+  A "Fan plug" card with **Fan on**, **Fan off** and **Check**
+  (`POST /api/tapo?do=on|off|status`, JSON reply `{ok, on, msg}`), and a
+  "Fan smart plug (TP-Link Tapo)" section in the settings form (plug IP,
+  TP-Link account email and password; settings `tapo_host`, `tapo_user`,
+  `tapo_pass`, appended to `settings_t`; the password is only in backups made
+  "with passwords"). Talks to the plug directly over the local network with
+  the KLAP v2 protocol, as implemented by python-kasa: a fresh handshake per
+  press, the command, then a read-back of the plug's real state. Nothing
+  switches the plug automatically. *Why:* the owner wants to switch the
+  printer's inline fan from the same panel. Asked whether it was easy: the
+  code is moderate (about 400 lines), but the protocol is reverse-engineered
+  and TP-Link has changed it before; newer firmware on some models (P110
+  1.4.x, late 2025) moved to "TPAP", which this does not implement, and then
+  the panel reports that the plug refused the handshake.
+- **Host test for the plug code:** `test/host/fake_tapo_plug.py`, an
+  independent Python implementation of a KLAP plug (it also verifies request
+  signatures), run against the real `tapo.c` and `tapo_klap.c`; plus a
+  POSIX-socket stand-in for `esp_http_client` and an mbedtls stand-in over the
+  system's libcrypto. Cases: on/off/status ten times (both signs of sequence
+  number), wrong password, plug refusing the handshake, unreachable plug,
+  blank-credential fallback.
+- **`docs/FORK_TEST_PLAN.md`**: the owner's ordered device checklist, with
+  what to send back at each step.
+
+#### Changed
+
+- **Power indicator on screen:** when plugged in, the battery level icon is
+  followed by a lightning bolt (charging) or a plug (full or paused) *instead
+  of* the percentage; on battery it shows the level icon and the percentage.
+  *Why:* the owner's choice, so plugged-in and on-battery are told apart at a
+  glance. The web panel still shows the percentage.
+- `max_uri_handlers` raised from 16 to 20 (16 routes now in use).
+- `main/CMakeLists.txt`: new sources `tapo.c`, `tapo_klap.c`; requires
+  `esp_http_client` and `mbedtls`.
+- The host test's cJSON stand-in now handles nested objects and booleans.
+- `APP_VERSION` is `1.7.3-fork.3`.
+
+#### Fixed
+
+- **Brightness never changed** (upstream bug, reported by the owner on the
+  real device running upstream: moving the web slider from 1 to 255 made no
+  difference). In QSPI mode the CO5300 panel only accepts commands wrapped as
+  `(0x02 << 24) | (cmd << 8)`; `display_set_brightness()` sent a bare `0x51`
+  with `esp_lcd_panel_io_tx_param()`, which the panel ignores. Now wrapped
+  (as PrintSphere's driver for the same board does), with brightness control
+  (`0x53`, BCTRL) enabled once, and the command sent under the LVGL port lock
+  because the web server calls it from another task. This also makes the
+  dimmed brightness work. `main/display.c`. Not yet tested on the device.
+- **Settings save vs weekly fan clean:** `POST /api/settings` publishes a
+  copy of the settings taken before parsing; if the weekly fan clean stored a
+  new `last_fan_clean` in between, the POST overwrote it and the next clean
+  came a week early. It now keeps the live value.
+
+#### Files
+
+- **New:** `main/tapo.c`, `main/tapo.h`, `main/tapo_klap.c`,
+  `main/tapo_klap.h`, `docs/FORK_TEST_PLAN.md`,
+  `test/host/fake_tapo_plug.py`, `test/host/harness_tapo.c`,
+  `test/host/http_client_sock.c`, `test/host/mbedtls_shim.c`,
+  `test/host/stubs/esp_http_client.h`, `test/host/stubs/esp_random.h`,
+  `test/host/stubs/mbedtls/{aes,sha1,sha256}.h`.
+- **Changed:** `main/settings.h`, `main/webcfg.c`, `main/ui.c`,
+  `main/display.c`, `main/CMakeLists.txt`, `main/version.h`, `test/host/run.sh`,
+  `test/host/harness_web.c`, `test/host/pagetest.js`,
+  `test/host/stubs/cJSON.h`, `test/host/stubs/cjson_stub.c`, `README.md`,
+  `CLAUDE.md`.
+
+#### Verification status
+
+- **Passed on a PC** (`test/host/run.sh`): all earlier checks plus the Tapo
+  cases above, the `/api/tapo` reply's JSON escaping, the panel's Fan plug
+  buttons in the mock DOM, and the settings fuzz with the new fields.
+- **Not done:** a real plug, a real build (`tapo.c` uses ESP-IDF's
+  `esp_http_client` and mbedtls APIs as remembered for ESP-IDF 5.x; the host
+  test uses stand-ins written to the same signatures), the device.
+
+### [1.7.3-fork.2] - 2026-12-08
+
+Second batch, made the same day as fork.1 and before fork.1 was ever built or
+flashed. Nothing from fork.1 is on a device yet, so its settings layout could
+be replaced without a migration.
+
+#### Added
+
+- **Alarm rule table in the web panel.** One row per reading (PM1.0, PM2.5,
+  PM4.0, PM10, humidity, temperature, VOC, NOx, CO₂, noise) with an enable
+  checkbox, an alert level and a re-arm level, and a **?** button whose hover
+  text (and, on tap, a help box under the table) gives the suggested values
+  and the reasoning. Defaults: CO₂ 1200/1000 ppm, PM2.5 35/25 µg/m³ and VOC
+  250/150 on; the rest off with suggested values (see the README). *Why:* the
+  owner wanted to choose which sensors trigger the alarm and at what level,
+  with guidance, instead of three hard-wired alarms. The defaults and limits
+  live in one table (`k_limits` in `main/alarm.c`) that the panel reads from
+  `GET /api/settings` (`rules` array), so the help text cannot drift from the
+  firmware.
+- **Alarm sound settings in the web panel:** beep length, gap, tone,
+  auto-silence time and the snooze box default, stored in the settings and
+  applied at boot (`sound_ring_config()`). `alarm_config.h` now holds the
+  defaults and the accepted ranges. *Why:* requested; they were compile-time
+  constants.
+- **VOC jump alert has its own on/off** (`alarm_voc_rise_en`) instead of
+  being tied to the VOC threshold alert.
+- **USB power indicator.** On screen: a plug symbol when on USB without a
+  battery (previously nothing was shown), and a plug next to the battery level
+  when on USB but not charging. In the web panel: a power badge in the header
+  (battery level, charging bolt, plug) and a **Power** row in "Right now".
+  `GET /api/state` now reports `usb` whenever the PMU answers, not only when a
+  battery is present. *Why:* requested; a device on USB with no battery showed
+  no power state at all.
+- **Host check suite** `test/host/run.sh`: compiles the real `webcfg.c`,
+  `settings.c`, `alarm.c`, `air.c` and `history.c` against stubs and checks
+  settings GET/POST, backup round trip, upstream backup keys, the NVS
+  migration and `/api/state`; runs `alarm_check()` (extracted from
+  `app_main.c`) through alarm scenarios; runs the panel's JavaScript against a
+  mock DOM; and type-checks `ui.c` against hand-written LVGL 9 signatures.
+  *Why:* this environment has no ESP-IDF, LVGL or SDL, so these are the
+  strongest checks available here, and the next person can rerun them.
+
+#### Changed
+
+- **Settings layout:** fork.1's `alarm_voc_*` and `alarm_pm*` fields are
+  replaced by `alarm_rule[AIR_METRIC_COUNT]` (`{enabled, on, off}` per
+  metric), `alarm_voc_rise_enabled`, `alarm_voc_rise`, `alarm_voc_rise_min`,
+  `alarm_beep_on_ms`, `alarm_beep_off_ms`, `alarm_beep_hz`, `alarm_ring_s`,
+  `alarm_snooze_min`, still appended after upstream's last field. **Upstream
+  settings migrate:** a saved blob that ends before the rule table gets its
+  CO₂ rule from upstream's `alarm_enabled`/`alarm_co2_ppm`/`alarm_clear_ppm`;
+  the other rules take their defaults. `settings_save()` writes the CO₂ rule
+  back into those legacy fields, so going back to upstream firmware keeps the
+  CO₂ alarm as configured. All alarm fields are sanitised on load and before
+  saving (`settings_sanitize_alarms()`).
+- **`alarm_check()` in `app_main.c` is generic:** it loops over the rule
+  table. The NOx index's warm-up zeros are now ignored like the VOC index's,
+  so a fan clean cannot clear an active NOx or VOC alarm.
+- **Re-arm validation** moved into `alarm_rule_sanitize()` (pure, tested): it
+  clamps to the reading's range, rounds to its display precision (0.1 for PM,
+  temperature and humidity) and, if re-arm is not below alert, lowers it by
+  the default gap for that reading. Previously each alarm had its own ad-hoc
+  rule in `webcfg.c`.
+- **Screen refresh does less work** (`main/ui.c`). LVGL redraws an object
+  every time its text or a style is set, even to the same value, and
+  `ui_update()` set every label on every page once a second. New helpers
+  (`label_text()`, `text_color()`, `arc_color()`) skip calls that would not
+  change anything; the big value is only re-aligned when its text changes;
+  and the five charts (60 points each) are rebuilt when the history starts a
+  new minute slot or every 10 s, instead of every second. *Why:* the owner
+  asked whether redrawing every second was wasteful; it was, mostly for the
+  charts, whose data only changes once a minute. Intended to be invisible:
+  same values, same layout.
+- `GET /api/settings` and the backup are built in a 4 KB heap buffer (they
+  outgrew the stack buffers; truncation is detected and reported as an error
+  instead of sending broken JSON). `POST /api/settings` accepts bodies up to
+  4 KB (was 2 KB).
+- `get_num()` in `webcfg.c` uses `strtod` and ignores non-numeric text
+  instead of turning it into 0 (`atof`).
+- Numeric POST values for the new fields are clamped before converting to
+  unsigned types (`num_u16()`); a negative double cast to `uint16_t` is
+  undefined behaviour in C.
+- `ui_set_status()` takes a new `usb` argument (`main/ui.h`, `app_main.c`,
+  `sim/main.c`).
+- `APP_VERSION` is `1.7.3-fork.2`.
+
+#### Fixed
+
+- **The backup now includes `page_dwell_s`** (upstream never wrote it, so a
+  restore reset it).
+- The OTA log line was still half Spanish ("OTA a ...") and printed a
+  `size_t` with `%d`; now English with `%u`.
+- **`POST /api/settings` no longer writes unvalidated values into the live
+  settings.** It used to parse straight into the settings the sensor task
+  reads every second, then fix the re-arm levels afterwards, so for a moment
+  an alarm could see re-arm above alert (trigger and clear in the same
+  second). It now parses into a copy, validates it and publishes it in one go.
+  The window was milliseconds and the device restarts right after, so this
+  was unlikely to be audible, but it was wrong.
+- **Garbage numbers in `POST /api/settings` can no longer cause undefined
+  behaviour** (upstream bug, found by the new fuzz test). `NaN`, `inf` or a
+  huge value for `brightness`, `screen_timeout_s` or `page_dwell_s` was cast
+  straight to an unsigned integer, which is undefined in C. Non-finite numbers
+  are now ignored, those two timeouts are clamped to 0-65535, and
+  `temp_offset` to ±50 °C (it used to wrap around for absurd values). The
+  panel's own form never sends such values; a hand-edited backup or a script
+  could.
+
+#### Reviewed and deliberately not changed
+
+- **The battery indicator stays at the bottom of the ring** (y = +148) and
+  was not moved to the top right as asked. On a 466 px round panel the
+  corners are not visible, and the top of the ring already holds the clock
+  (y = -146) and network status (y = -124); the free half-width at the clock's
+  height is only about 83 px. Moving it is a layout change that needs the
+  simulator to check, which was not available. Open item in `CLAUDE.md`.
+- **No large refactor of `ui.c`.** It cannot be compiled or viewed here, so a
+  structural rewrite would risk exactly the bugs the owner asked to avoid. Only
+  the redraw changes above were made, and they keep every call site's logic.
+- The alarm banner still sits at y = -80 over the top of the big number;
+  listed as an open item, as requested.
+
+#### Files
+
+- **Code:** `main/alarm.c`, `main/alarm.h` (rule table), `main/alarm_config.h`
+  (defaults and limits), `main/settings.c`, `main/settings.h`,
+  `main/sound.c`, `main/sound.h` (`sound_ring_config`), `main/app_main.c`,
+  `main/webcfg.c`, `main/ui.c`, `main/ui.h`, `sim/main.c`, `main/version.h`.
+- **Tests:** `test/test_alarm.c` (rule table cases), new `test/host/`
+  (`run.sh`, harnesses, `pagetest.js`, `stubs/`, `lvgl_sig/`).
+- **Docs:** `README.md`, `CLAUDE.md`.
+
+#### Verification status
+
+- **Passed on a PC** (`test/host/run.sh`): everything listed under "Host
+  check suite" above, plus a fuzz of `POST /api/settings` (1,068 bodies:
+  every key with garbage values such as `NaN`, `inf`, `1e9`, text and empty
+  strings, plus random mixes) under AddressSanitizer and UndefinedBehaviorSanitizer,
+  asserting the stored alarm settings are always valid; and a check that
+  sanitising a rule twice changes nothing the second time. In particular the browser-style form POST (all values
+  as strings, unticked checkboxes as 0) is accepted and sanitised; a settings
+  blob cut off before the rule table migrates the CO₂ alarm; a backup restores
+  to identical settings; the panel's tooltips show the firmware's defaults.
+  The host suite also caught one real bug before it shipped: the alarm-sound
+  `?` button had a different id from the one the script looked up, which
+  would have aborted the settings form's loading script and left the form empty; saving that empty form would have blanked the WiFi network name and MQTT broker (those fields are copied even when empty).
+- **Not done:** `idf.py build`, the simulator, a real browser, the device.
+  `ui.c` was only checked against hand-written LVGL signatures, so a
+  mismatch with real LVGL 9.2 (for example in `lv_obj_get_style_text_color`
+  or the `lv_color_t` field names used by `same_color()`) would only show up
+  in the real build.
+
+### [1.7.3-fork.1] - 2026-12-08
+
+#### Why this fork exists
+
+The device is used to monitor a room with a Bambu Lab X2D 3D printer printing
+ABS, vented through a window. The goal is to know whether the fume extraction
+works and to be warned when it does not. Upstream only alerts on CO₂, which
+does not track printer fumes; the VOC index does. The fork also translates
+the project to English for its owner.
+
+#### Added
+
+- **VOC threshold alert with hysteresis** (default: alert at 250, re-arm at
+  150). *Why:* VOCs (styrene from ABS) are the main fume signal; the CO₂ alert
+  does not see them.
+- **VOC jump alert**: triggers when the VOC index rises a set number of points
+  above its lowest value within a time window (default: 100 points in 10
+  minutes); beeps once and re-arms quietly when the rise falls below half.
+  *Why:* the Sensirion VOC index is relative to the room's learned baseline,
+  so a sudden change catches a leak earlier and more reliably than an
+  absolute threshold; a "cleared" tone would be misleading because the air may
+  still be bad when the jump settles.
+- **PM2.5 threshold alert with hysteresis** (default: alert at 35, re-arm at
+  25 µg/m³). *Why:* backup signal; PM2.5 mass misses most ultrafine printer
+  particles, so it is not relied on.
+- **Repeating alarm with silence, auto-silence and snooze.** Any trigger
+  (CO₂, VOC, VOC jump, PM2.5) starts a ring of 0.5 s beeps with 0.5 s gaps
+  that stops when silenced from the web panel (`POST /api/silence`) or by
+  touching the screen, after 30 s, or when all threshold alarms are back to
+  normal (then the "all clear" tone plays). A red "ALARM - tap to silence"
+  banner is shown on LVGL's top layer while ringing (translated in all three
+  languages) and the screen is woken. A snooze (`POST /api/snooze?min=N`,
+  default 60, max 1440, 0 cancels; RAM only) keeps alerts quiet but logged. A
+  "Test alarm" button (`POST /api/beep?alarm=1`). `GET /api/state` adds
+  `ringing` and `snooze_s`. *Why:* upstream's single 0.4 s double beep is
+  easy to miss even in the room, but an alarm must not ring indefinitely when
+  nobody is home, and intentional printing needs a way to keep it quiet. All
+  timings are constants in the new `main/alarm_config.h`. The cadence avoids
+  the smoke-alarm "temporal-3" pattern.
+- Alert behaviour common to all alarms: VOC readings of 0 (Sensirion's
+  algorithm warming up for ~45 s after power-on or a fan clean) are treated as
+  no reading so they cannot trigger or clear an alarm.
+- **New settings** (replaced by the rule table in fork.2; appended at the
+  end of `settings_t`, so saved upstream configurations still load and the
+  new fields take their defaults):
+  `alarm_voc_enabled`, `alarm_voc_on`, `alarm_voc_off`, `alarm_voc_rise`,
+  `alarm_voc_rise_min` (1-10), `alarm_pm_enabled`, `alarm_pm25_on`,
+  `alarm_pm25_off`. Exposed in the web panel form, `GET/POST /api/settings`
+  and the backup JSON, with validation that each re-arm level is below its
+  alert level.
+- **History chart in the web panel** (any metric, 1-24 h, refreshed every
+  minute, drawn on a `<canvas>` with no external libraries because the setup
+  portal has no internet) and **CSV export** via
+  `GET /api/history?span=<minutes>[&download=1]`, streamed in chunks from the
+  existing 24 h in-RAM history. *Why:* to compare print sessions against
+  background levels without needing Home Assistant.
+- **Host unit test** `test/test_alarm.c` for the alarm logic.
+
+#### Changed
+
+- **Display language defaults to English** (was Spanish). Spanish and German
+  remain selectable in the web panel.
+- **Default time zone is the United Kingdom** (`GMT0BST,M3.5.0/1,M10.5.0`,
+  was Spain).
+- **Web panel fully translated to English**: labels, hints, buttons, status
+  table, JavaScript messages and server responses.
+- **English user-facing strings elsewhere**: sensor status labels
+  (`sen66_status_text`), overall level text shown in the web panel
+  (`air_level_text`: GOOD/FAIR/MODERATE/POOR/VERY POOR), Home Assistant entity
+  names ("Air quality", "Humidity", "Temperature", "Noise", "Battery", "Battery
+  voltage", "Charging", "USB power"). HA `unique_id`s are unchanged, so
+  existing entities are kept; only their display names change.
+- **All code comments and serial log messages translated to English** in
+  `main/`, `sim/`, the CMake files, `partitions.csv` and
+  `sdkconfig.defaults`. Code identifiers were left as they were (a few remain
+  Spanish, e.g. `alerta` in `sound.c`, `VENTANA_MS` in `mic.c`). The comment
+  in `rtc_pcf85063.h` now notes that `app_main` stores UTC in the RTC, which
+  contradicted the original comment.
+- **Docs translated**: `README.md` (rewritten in English with fork sections),
+  `docs/CABLEADO.md` (filename kept so existing links work; adds a note on
+  third-party cable colours), `docs/MQTT.md`, `docs/HOMEBRIDGE.md`,
+  accessory names in `docs/homebridge.json`, and `CLAUDE.md`.
+  `docs/MAKERWORLD.md` (the author's Spanish listing draft) only gets a note
+  pointing to the existing English `docs/makerworld-en.md`.
+- `GET /api/settings` and backup JSON buffers enlarged (900 to 1400/1500
+  bytes) to fit the new fields with long SSIDs and broker URIs.
+- `APP_VERSION` set to `1.7.3-fork.1` so the web panel, logs and HA device
+  info show that the fork is running.
+- `.gitignore` ignores `_backup*/` (local working copies).
+
+#### Fixed
+
+- **The settings backup JSON now includes `noise_offset_db`.** Upstream's
+  restore accepted it but the backup never wrote it, so a restore silently
+  reset the noise calibration.
+
+#### Reviewed and deliberately not changed
+
+- `main/sen66.c` driver: command codes, timings, CRC-8 and value scaling were
+  checked against Sensirion's reference driver (raspberry-pi-i2c-sen66) and
+  ESPHome's `sen6x` component, and match. Fan clean waits 20 ms after the
+  command like Sensirion's driver (ESPHome waits 10 s before reading); the VOC
+  algorithm state save/restore (0x6181) is kept because it preserves the
+  learned baseline across restarts.
+- The Spanish and German columns of `main/i18n.c`, the pinout in `board.h`,
+  the no-password web panel (upstream's documented decision) and the decision
+  not to cycle the fan on battery.
+
+#### Files
+
+- **New:** `main/alarm.c`, `main/alarm.h`, `main/alarm_config.h`,
+  `test/test_alarm.c`.
+- **Features (code changes):** `main/app_main.c`, `main/settings.c`,
+  `main/settings.h`, `main/webcfg.c`, `main/webcfg.h`, `main/sound.c`,
+  `main/sound.h`, `main/ui.c`, `main/ui.h` (alarm banner), `main/i18n.c` and
+  `main/i18n.h` (banner text), `main/CMakeLists.txt`, `main/version.h`.
+- **User-facing text (string changes):** `main/air.c`, `main/ha_mqtt.c`,
+  `main/sen66.c`, `main/i18n.c` (default language only), `main/webcfg.c`.
+- **Comments and logs only (no code changes):** every other file in `main/`
+  and `sim/`, `main/fonts/fonts.c`, `main/fonts/fonts.h`, `CMakeLists.txt`,
+  `partitions.csv`, `sdkconfig.defaults`. Verified by diffing each file
+  against the original with comments and string literals stripped: only the
+  feature files above differ.
+- **Docs:** `README.md`, `CLAUDE.md`, `docs/CABLEADO.md`, `docs/MQTT.md`,
+  `docs/HOMEBRIDGE.md`, `docs/homebridge.json`, `docs/MAKERWORLD.md` (note).
+- `.gitignore`.
+
+#### Verification status
+
+- **Tested on a PC:** the alarm logic (`test/test_alarm.c`: a jump triggers
+  on time, slow drift does not, warm-up zeros are ignored, hysteresis); the
+  ring/snooze functions from `sound.c` with a simulated clock (rings for 30 s
+  with 30 beeps then turns the amplifier off, stops within one beep of
+  silencing, does not ring while snoozed, clamps the snooze); the
+  `/api/history` handler and the settings/backup JSON builders compiled with
+  stubbed ESP-IDF functions (`-Wformat=2` clean, valid CSV and JSON); the pure
+  modules (`air.c`, `alarm.c`, `history.c`, `i18n.c`) with `-Wall -Wextra
+  -Werror`; the web panel JavaScript syntax-checked and run against sample
+  data in Node.
+- **Not yet done:** an `idf.py build` (no ESP-IDF was available), checking
+  the alarm banner in the simulator (no SDL/LVGL was available), flashing,
+  testing on the device, checking the panel in a real browser, and loading a
+  settings blob saved by upstream 1.7.3 (expected to work because the new
+  fields are appended).
+
+#### Known limitations and follow-ups
+
+- The web panel history lives in RAM and is lost on restart.
+- Merging future upstream changes will be manual: translating the comments
+  touched most lines in most files, so git will report many conflicts.
+- README screenshots (`docs/img/`) still show the Spanish UI; regenerate with
+  the simulator (`--lang en`) if wanted.
+- Touch-to-silence works by watching LVGL's inactivity timer, so plugging
+  in USB while the alarm rings (which wakes the screen) also silences it.
+- The banner sits at y = -80 and partly covers the large number on the
+  CO₂/PM/noise pages while ringing; check how it looks on the real panel.
+- Ideas discussed but not implemented: controlling the inline fan's smart plug (TP-Link Tapo P100, local
+  KLAP protocol) from the device, and Matter support for Alexa.

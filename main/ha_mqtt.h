@@ -1,9 +1,9 @@
-// Publicacion a Home Assistant por MQTT con autodescubrimiento.
+// Publishing to Home Assistant over MQTT with auto-discovery.
 //
-// Al conectar publica un mensaje de descubrimiento retenido por cada metrica
-// bajo <prefijo>/sensor/<id>/<clave>/config, de modo que el aparato aparece
-// solo en HA como un unico dispositivo con todas sus entidades. El estado va
-// en un unico JSON a <id>/state y la disponibilidad (con LWT) a <id>/status.
+// On connect it publishes a retained discovery message for each metric under
+// <prefix>/sensor/<id>/<key>/config, so the device appears in HA on its own as
+// a single device with all its entities. The state goes as a single JSON to
+// <id>/state and availability (with LWT) to <id>/status.
 #pragma once
 
 #include <stdbool.h>
@@ -14,11 +14,11 @@ void ha_mqtt_start(void);
 void ha_mqtt_stop(void);
 bool ha_mqtt_connected(void);
 
-// Publica la muestra actual. No bloquea (encola en el cliente MQTT).
-// No publica nada si el aparato esta marcado como no disponible.
+// Publishes the current sample. Does not block (queues in the MQTT client).
+// Publishes nothing if the device is marked unavailable.
 void ha_mqtt_publish(const air_sample_t *s);
 
-// Marca el aparato como disponible o no. Sin esto, si el sensor deja de
-// responder, Home Assistant seguiria enseñando el ultimo valor conocido como
-// si fuera de ahora mismo: datos rancios disfrazados de frescos.
+// Marks the device as available or not. Without this, if the sensor stops
+// responding, Home Assistant would keep showing the last known value as if it
+// were current: stale data dressed up as fresh.
 void ha_mqtt_set_available(bool available);

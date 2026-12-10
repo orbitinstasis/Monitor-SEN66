@@ -1,11 +1,11 @@
-// Configuracion de LVGL para el simulador de escritorio (SDL).
-// Solo se cambia lo que difiere de los valores por defecto.
+// LVGL configuration for the desktop simulator (SDL). Only what differs from
+// the defaults is changed.
 #ifndef LV_CONF_H
 #define LV_CONF_H
 
 #define LV_COLOR_DEPTH 32
 
-// malloc del sistema: sin el limite de 64KB (capturas de pantalla completa)
+// system malloc: no 64KB limit (full-screen captures)
 #define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB
 
 #define LV_USE_SDL 1

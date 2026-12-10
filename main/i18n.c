@@ -2,13 +2,13 @@
 
 #include <string.h>
 
-static lang_t s_lang = LANG_ES;
+static lang_t s_lang = LANG_EN;
 
-// Filas: el orden de str_id_t. Columnas: ES, EN, DE.
+// Rows: the order of str_id_t. Columns: ES, EN, DE.
 //
-// El aleman esta escrito evitando la mayoria de umlauts sin forzar la
-// lengua ("Gesamt" en vez de "Uebersicht"), pero los que quedan son
-// naturales y van con la fuente de reserva.
+// The German avoids most umlauts without forcing the language ("Gesamt"
+// instead of "Uebersicht"), but the remaining ones are natural and use the
+// fallback font.
 static const char *const TBL[STR_COUNT][LANG_COUNT] = {
     [STR_PAGE_GASES]     = {"Gases", "Gases", "Gase"},
     [STR_PAGE_CLIMATE]   = {"Clima", "Climate", "Klima"},
@@ -28,10 +28,12 @@ static const char *const TBL[STR_COUNT][LANG_COUNT] = {
     [STR_NO_WIFI]        = {"sin wifi", "no wifi", "kein WLAN"},
     [STR_LBL_TEMP]       = {"Temp", "Temp", "Temp"},
     [STR_LBL_HUM]        = {"Humedad", "Humidity", "Feuchte"},
+    [STR_ALARM_TAP]      = {"ALARMA - toca para silenciar", "ALARM - tap to silence",
+                            "ALARM - tippen zum Stoppen"},
 };
 
-// Los cinco niveles. En aleman "MÄSSIG" lleva umlaut y es la palabra correcta:
-// no la cambiamos por una peor solo para evitar el glifo.
+// The five levels. In German "MÄSSIG" has an umlaut and is the correct word:
+// we do not swap it for a worse one just to avoid the glyph.
 static const char *const NIVELES[AIR_LVL_COUNT][LANG_COUNT] = {
     {"BUENO",     "GOOD",      "GUT"},
     {"ACEPTABLE", "FAIR",      "MÄSSIG"},

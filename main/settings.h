@@ -1,8 +1,8 @@
-// Ajustes persistentes en NVS.
+// Persistent settings in NVS.
 //
-// OJO (leccion de TamaPoke): escribir en NVS congela ~1 s los DOS nucleos.
-// Por eso settings_save() solo se llama desde el servidor web o al terminar
-// el aprovisionamiento, nunca desde el bucle de la UI ni por cada muestra.
+// CAREFUL (lesson from TamaPoke): writing to NVS freezes BOTH cores for ~1 s.
+// That is why settings_save() is only called from the web server or at the end
+// of provisioning, never from the UI loop or per sample.
 #pragma once
 
 #include <stdbool.h>
@@ -10,7 +10,9 @@
 
 #include "esp_err.h"
 
-#define SETTINGS_PAGES 6 // resumen, CO2, particulas, gases, clima, ruido
+#include "alarm.h"
+
+#define SETTINGS_PAGES 6 // summary, CO2, particulates, gases, climate, noise
 
 typedef struct {
     char wifi_ssid[33];
@@ -19,54 +21,82 @@ typedef struct {
     char mqtt_uri[96];   // p.ej. "mqtt://192.168.1.10:1883"
     char mqtt_user[33];
     char mqtt_pass[65];
-    char mqtt_prefix[32]; // prefijo de descubrimiento de HA, normalmente "homeassistant"
+    char mqtt_prefix[32]; // HA discovery prefix, normally "homeassistant"
 
-    char device_name[32]; // como aparece en Home Assistant
-    char tz[48];          // cadena POSIX TZ, p.ej. "CET-1CEST,M3.5.0,M10.5.0/3"
+    char device_name[32]; // as it appears in Home Assistant
+    char tz[48];          // POSIX TZ string, e.g. "GMT0BST,M3.5.0/1,M10.5.0"
     char ntp[64];
 
-    uint8_t brightness;      // 1..255 (comando 0x51 del panel)
-    uint8_t night_brightness;// brillo al atenuar
-    uint16_t screen_timeout_s; // 0 = nunca atenuar
-    uint16_t page_dwell_s;     // 0 = sin rotacion automatica
-    uint8_t pages_mask;        // bit i = pagina i visible
-    uint16_t chart_span_min;   // ventana de las graficas, en minutos
+    uint8_t brightness;      // 1..255 (panel command 0x51)
+    uint8_t night_brightness;// brightness when dimmed
+    uint16_t screen_timeout_s; // 0 = never dim
+    uint16_t page_dwell_s;     // 0 = no automatic rotation
+    uint8_t pages_mask;        // bit i = page i visible
+    uint16_t chart_span_min;   // chart time window, in minutes
 
-    // Decimas de grado C. Se SUMA a la lectura del sensor, que es como lo
-    // define Sensirion: para corregir un aparato que marca de mas, va en
-    // negativo. El comentario decia lo contrario y era falso.
+    // Tenths of a degree C. It is ADDED to the sensor reading, which is how
+    // Sensirion defines it: to correct a device that reads high, it goes
+    // negative. The comment used to say the opposite and was wrong.
     int16_t temp_offset_dc;
     uint16_t altitude_m;
-    bool co2_asc;            // autocalibracion del CO2
+    bool co2_asc;            // CO2 automatic self-calibration
 
-    // --- Campos nuevos SIEMPRE al final ---
-    // settings_load() acepta blobs mas cortos que esta estructura, asi que
-    // anadir aqui no obliga a nadie a reconfigurar. Insertar en medio, si.
-    bool alarm_enabled;      // aviso sonoro al pasar el umbral de CO2
-    uint16_t alarm_co2_ppm;  // umbral de disparo
-    uint16_t alarm_clear_ppm;// umbral de rearme (histeresis)
+    // --- New fields ALWAYS at the end ---
+    // settings_load() accepts blobs shorter than this struct, so adding here does
+    // not force anyone to reconfigure. Inserting in the middle does.
+    bool alarm_enabled;      // sound alert when CO2 crosses the threshold
+    uint16_t alarm_co2_ppm;  // trigger threshold
+    uint16_t alarm_clear_ppm;// re-arm threshold (hysteresis)
     uint8_t alarm_volume;    // 0..100
-    uint32_t last_fan_clean;  // epoch de la ultima limpieza de ventilador
-    char lang[4];             // "es", "en" o "de"
+    uint32_t last_fan_clean;  // epoch of the last fan clean
+    char lang[4];             // "es", "en" or "de"
 
-    // Calibracion del sonometro: dB que se SUMAN al nivel del microfono
-    // (que sale en dBFS, negativo) para dar dB SPL. Depende de la
-    // sensibilidad del micro y de la ganancia del codec, asi que se ajusta
-    // contra una referencia; no se deduce.
+    // Sound meter calibration: dB ADDED to the microphone level (which comes
+    // out in dBFS, negative) to give dB SPL. It depends on the mic sensitivity
+    // and the codec gain, so it is set against a reference; it cannot be
+    // derived.
     int16_t noise_offset_db;
+
+    // ---- Added in this fork (never released with the fields below in any
+    // other order, so this block is the fork's own layout). ----
+    // One alarm rule per metric, indexed by air_metric_t. The CO2 rule
+    // replaces alarm_enabled/alarm_co2_ppm/alarm_clear_ppm above, which are
+    // still written on every save so a downgrade to upstream keeps the CO2
+    // settings. NOTE: the array is sized by AIR_METRIC_COUNT; adding a metric
+    // to air.h changes the layout of everything after it.
+    alarm_rule_t alarm_rule[AIR_METRIC_COUNT];
+    bool alarm_voc_rise_enabled;  // alert on a sudden VOC jump
+    uint16_t alarm_voc_rise;      // ...of this many index points
+    uint8_t alarm_voc_rise_min;   // ...within this many minutes (1..10)
+    // Sound pattern of the repeating alarm (see alarm_config.h for limits).
+    uint16_t alarm_beep_on_ms;
+    uint16_t alarm_beep_off_ms;
+    uint16_t alarm_beep_hz;
+    uint16_t alarm_ring_s;        // auto-silence after this many seconds
+    uint16_t alarm_snooze_min;    // default of the snooze box in the panel
+
+    // TP-Link Tapo smart plug for the printer's inline fan (fork.3). Switched
+    // from the web panel only. Stored in plain text like the WiFi password.
+    char tapo_host[40];  // IP address (or hostname); empty = not configured
+    char tapo_user[64];  // TP-Link account email, case-sensitive
+    char tapo_pass[64];
 } settings_t;
 
-// Carga de NVS; si no hay nada guardado deja los valores por defecto.
+// Loads from NVS; if nothing is saved, the defaults are kept.
 esp_err_t settings_load(void);
+// Also copies the CO2 rule into the legacy alarm_co2_* fields.
 esp_err_t settings_save(void);
 settings_t *settings_get(void);
 
-// Estado del algoritmo VOC del sensor, en su propia clave: asi guardar los
-// ajustes no lo pisa ni al reves. Devuelve ESP_ERR_NVS_NOT_FOUND si no hay
-// nada guardado todavia.
+// The sensor's VOC algorithm state, under its own key: that way saving the
+// settings does not overwrite it, nor the other way round. Returns
+// ESP_ERR_NVS_NOT_FOUND if nothing has been saved yet.
 esp_err_t settings_save_voc_state(const void *state, size_t len);
 esp_err_t settings_load_voc_state(void *state, size_t len);
 void settings_defaults(settings_t *s);
+// Clamps every alarm field to its valid range (rules via alarm_rule_sanitize,
+// timings via alarm_config.h). Called after loading and before saving.
+void settings_sanitize_alarms(settings_t *s);
 
 static inline bool settings_page_visible(const settings_t *s, int page)
 {

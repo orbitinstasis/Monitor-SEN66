@@ -16,8 +16,8 @@
 
 static const char *TAG = "net";
 
-// Tras esta racha de fallos abrimos ademas el punto de acceso, para poder
-// corregir la contrasena sin tener que reflashear.
+// After this run of failures we also open the access point, so the password
+// can be corrected without reflashing.
 #define FAILS_BEFORE_PORTAL 8
 
 static net_state_t s_state = NET_IDLE;
@@ -42,7 +42,7 @@ static void retry_connect_cb(void *arg)
 static void on_time_sync(struct timeval *tv)
 {
     (void)tv;
-    ESP_LOGI(TAG, "hora sincronizada por SNTP");
+    ESP_LOGI(TAG, "time synchronised via SNTP");
     if (s_time_cb) s_time_cb();
 }
 
@@ -66,12 +66,13 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_ip[0] = '\0';
         s_state = s_portal_up ? NET_PORTAL : NET_CONNECTING;
         if (++s_fails == FAILS_BEFORE_PORTAL && !s_portal_up) {
-            ESP_LOGW(TAG, "%d fallos seguidos: abro el portal de configuracion", s_fails);
+            ESP_LOGW(TAG, "%d failures in a row: opening the configuration portal", s_fails);
             start_portal();
         }
-        // Espera creciente hasta 10 s para no machacar el router ni la radio.
-        // Con un temporizador y NO con vTaskDelay: esto corre en la tarea del
-        // bucle de eventos, y dormirla retrasaria el GOT_IP y los eventos MQTT.
+        // Increasing wait up to 10 s so as not to hammer the router or the
+        // radio. With a timer and NOT vTaskDelay: this runs in the event loop
+        // task, and putting it to sleep would delay GOT_IP and the MQTT
+        // events.
         int wait_ms = 500 * (s_fails < 20 ? s_fails : 20);
         if (wait_ms > 10000) wait_ms = 10000;
         esp_timer_stop(s_retry_timer);
@@ -111,13 +112,13 @@ esp_err_t net_init(void)
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     snprintf(s_dev_id, sizeof(s_dev_id), "sen66-%02x%02x%02x", mac[3], mac[4], mac[5]);
     snprintf(s_ap_ssid, sizeof(s_ap_ssid), "SEN66-%02X%02X%02X", mac[3], mac[4], mac[5]);
-    ESP_LOGI(TAG, "id de dispositivo: %s", s_dev_id);
+    ESP_LOGI(TAG, "device id: %s", s_dev_id);
     return ESP_OK;
 }
 
-// Punto de acceso abierto solo para configurar; el servidor web responde en
-// 192.168.4.1. No lleva contrasena a proposito: no da salida a internet y
-// solo esta activo mientras no haya una red configurada que funcione.
+// Open access point for configuration only; the web server answers at
+// 192.168.4.1. No password on purpose: it gives no internet access and is only
+// active while there is no working configured network.
 static void start_portal(void)
 {
     if (s_portal_up) return;
@@ -130,8 +131,8 @@ static void start_portal(void)
     ap.ap.max_connection = 3;
     ap.ap.authmode = WIFI_AUTH_OPEN;
 
-    // Conservar la estacion si ya estaba levantada (portal de rescate tras
-    // varios fallos); si no, solo AP.
+    // Keep the station if it was already up (rescue portal after several
+    // failures); otherwise AP only.
     wifi_mode_t mode = WIFI_MODE_NULL;
     esp_wifi_get_mode(&mode);
     const wifi_mode_t want = (mode == WIFI_MODE_STA || mode == WIFI_MODE_APSTA)
@@ -139,17 +140,17 @@ static void start_portal(void)
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_mode(want));
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_config(WIFI_IF_AP, &ap));
 
-    // Arrancar SIEMPRE: si ya estaba en marcha esto es un no-op. Antes se
-    // llamaba solo con el modo en NULL, pero net_start() ya lo habia puesto
-    // en AP, asi que la radio no llegaba a arrancar y no habia portal.
+    // ALWAYS start: if it was already running this is a no-op. It used to be
+    // called only with the mode at NULL, but net_start() had already set it to
+    // AP, so the radio never started and there was no portal.
     const esp_err_t err = esp_wifi_start();
     if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
-        ESP_LOGW(TAG, "esp_wifi_start en el portal: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "esp_wifi_start in the portal: %s", esp_err_to_name(err));
     }
 
     s_portal_up = true;
     if (s_state != NET_CONNECTED) s_state = NET_PORTAL;
-    ESP_LOGW(TAG, "portal de configuracion abierto: red '%s' -> http://192.168.4.1",
+    ESP_LOGW(TAG, "configuration portal open: network '%s' -> http://192.168.4.1",
              s_ap_ssid);
 }
 
@@ -158,8 +159,8 @@ esp_err_t net_start(void)
     const settings_t *cfg = settings_get();
 
     if (cfg->wifi_ssid[0] == '\0') {
-        ESP_LOGW(TAG, "sin red configurada");
-        start_portal(); // pone el modo y arranca la radio
+        ESP_LOGW(TAG, "no network configured");
+        start_portal(); // sets the mode and starts the radio
         return ESP_OK;
     }
 
@@ -168,13 +169,13 @@ esp_err_t net_start(void)
     strlcpy((char *)sta.sta.password, cfg->wifi_pass, sizeof(sta.sta.password));
     sta.sta.threshold.authmode = cfg->wifi_pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
 
-    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "modo sta");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "sta mode");
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &sta), TAG, "config sta");
-    // Sin ahorro de energia: con DTIM el ping y MQTT se vuelven erraticos y
-    // este aparato vive enchufado.
+    // No power saving: with DTIM, ping and MQTT become erratic, and this
+    // device lives plugged in.
     esp_wifi_set_ps(WIFI_PS_NONE);
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "start");
-    ESP_LOGI(TAG, "conectando a '%s'", cfg->wifi_ssid);
+    ESP_LOGI(TAG, "connecting to '%s'", cfg->wifi_ssid);
     return ESP_OK;
 }
 
@@ -193,7 +194,7 @@ int net_rssi(void)
 void net_set_power_save(bool enabled)
 {
     esp_wifi_set_ps(enabled ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
-    ESP_LOGI(TAG, "ahorro de radio %s", enabled ? "activado" : "desactivado");
+    ESP_LOGI(TAG, "radio power saving %s", enabled ? "enabled" : "disabled");
 }
 
 void net_set_time_sync_cb(void (*cb)(void)) { s_time_cb = cb; }

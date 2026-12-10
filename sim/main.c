@@ -1,15 +1,15 @@
-// Simulador de escritorio: ventana SDL de 466x466 con la UI real del
-// firmware y datos sinteticos plausibles. Sirve para iterar la pantalla sin
-// tener el sensor delante.
+// Desktop simulator: a 466x466 SDL window with the firmware's real UI and
+// plausible synthetic data. Used to iterate on the screen without having the
+// sensor in front of you.
 //
-//   ./sen66_sim                        interactivo (arrastra para cambiar de pagina)
-//   ./sen66_sim --warp 60              el tiempo corre 60x (1 min por segundo)
-//   ./sen66_sim --scenario bad         aire malo en vez de normal
-//   ./sen66_sim --offset 700           adelanta el reloj virtual (fase del ciclo)
-//   ./sen66_sim --shots dir 5          vuelca 5 capturas BMP en dir y sale
+//   ./sen66_sim                        interactive (drag to change page)
+//   ./sen66_sim --warp 60              time runs 60x (1 min per second)
+//   ./sen66_sim --scenario bad         bad air instead of normal
+//   ./sen66_sim --offset 700           moves the virtual clock forward (cycle phase)
+//   ./sen66_sim --shots dir 5          dumps 5 BMP captures into dir and exits
 //
-// Con --shots conviene dejar warp a 1: la rotacion de pagina va con el reloj
-// virtual, asi que a warp alto las paginas cambian mas rapido que el disparo.
+// With --shots keep warp at 1: page rotation follows the virtual clock, so at
+// high warp the pages change faster than the shutter.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,19 +31,19 @@ enum { SC_GOOD = 0, SC_NORMAL, SC_BAD };
 
 static air_history_t s_hist;
 
-// ------------------------------------------------------------- datos falsos
-// Una habitacion con gente: el CO2 sube, alguien abre la ventana cada 15 min,
-// y de vez en cuando se cocina (pico de particulas y de VOC).
+// ------------------------------------------------------------- fake data
+// A room with people in it: CO2 rises, someone opens the window every 15 min,
+// and now and then there is cooking (particle and VOC spike).
 static void synth(air_sample_t *s, long t, int scenario)
 {
     const float bias = (scenario == SC_GOOD) ? 0.45f : (scenario == SC_BAD ? 2.2f : 1.0f);
 
-    const long cycle = t % 900;                // ciclo de ventilacion
+    const long cycle = t % 900;                // ventilation cycle
     const float occupancy = 1.0f - expf(-cycle / 420.0f);
     float co2 = 430.0f + 900.0f * occupancy * bias;
-    co2 += 12.0f * sinf(t / 37.0f);            // respiracion / ruido
+    co2 += 12.0f * sinf(t / 37.0f);            // breathing / noise
 
-    const long cook = t % 3600;                // pico de cocina cada hora
+    const long cook = t % 3600;                // cooking spike every hour
     const float spike = expf(-powf((cook - 2400) / 180.0f, 2.0f));
     float pm25 = (3.0f + 22.0f * spike) * bias + 0.8f * sinf(t / 23.0f);
     if (pm25 < 0) pm25 = 0;
@@ -58,7 +58,7 @@ static void synth(air_sample_t *s, long t, int scenario)
     s->v[AIR_HUM] = 46.0f + 9.0f * sinf(t / 2400.0f) + 6.0f * spike;
     s->v[AIR_TEMP] = 22.2f + 1.6f * sinf(t / 3600.0f) + 0.8f * spike;
     s->v[AIR_VOC] = voc;
-    // Ruido: suelo de casa mas el trajin de la cocina, con variacion rapida.
+    // Noise: home floor plus kitchen bustle, with fast variation.
     s->v[AIR_NOISE] = 38.0f + 16.0f * spike * bias + 4.0f * sinf(t / 11.0f);
     s->v[AIR_NOX] = nox;
     s->v[AIR_CO2] = co2;
@@ -66,10 +66,10 @@ static void synth(air_sample_t *s, long t, int scenario)
     s->age_s = 0;
 }
 
-// --------------------------------------------------------------- capturas
+// --------------------------------------------------------------- captures
 static void save_bmp(const char *path, const lv_draw_buf_t *buf)
 {
-    // BMP 32bpp top-down; el XRGB8888 de LVGL ya esta como B,G,R,X en memoria
+    // 32bpp top-down BMP; LVGL's XRGB8888 is already B,G,R,X in memory
     const uint32_t w = buf->header.w, h = buf->header.h;
     const uint32_t img_size = w * h * 4;
     const uint32_t off = 14 + 40;
@@ -96,13 +96,13 @@ static void save_bmp(const char *path, const lv_draw_buf_t *buf)
         fwrite(buf->data + y * buf->header.stride, 1, w * 4, f);
     }
     fclose(f);
-    printf("captura: %s\n", path);
+    printf("capture: %s\n", path);
 }
 
 static void take_shot(const char *dir, int idx)
 {
     lv_draw_buf_t *snap = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_XRGB8888);
-    if (!snap) { fprintf(stderr, "snapshot fallo\n"); return; }
+    if (!snap) { fprintf(stderr, "snapshot failed\n"); return; }
     char path[512];
     snprintf(path, sizeof(path), "%s/sen66_%d.bmp", dir, idx);
     save_bmp(path, snap);
@@ -136,8 +136,8 @@ int main(int argc, char **argv)
             scenario = (strcmp(v, "good") == 0) ? SC_GOOD
                      : (strcmp(v, "bad") == 0)  ? SC_BAD : SC_NORMAL;
         } else {
-            fprintf(stderr, "uso: %s [--lang es|en|de] [--page 0-4] [--warp N] [--scenario good|normal|bad]"
-                            " [--offset SEG] [--shots dir N]\n", argv[0]);
+            fprintf(stderr, "usage: %s [--lang es|en|de] [--page 0-5] [--warp N] [--scenario good|normal|bad]"
+                            " [--offset SEC] [--shots dir N]\n", argv[0]);
             return 1;
         }
     }
@@ -151,7 +151,7 @@ int main(int argc, char **argv)
 
     air_history_init(&s_hist, 60);
 
-    // Precarga 3 h de historico para que las graficas no salgan vacias.
+    // Preloads 3 h of history so the charts are not empty.
     const long t0 = 3 * 3600 + offset;
     air_sample_t s;
     air_sample_clear(&s);
@@ -166,13 +166,13 @@ int main(int argc, char **argv)
         .chart_span_min = 60,
         .brightness = 200,
         .night_brightness = 20,
-        .screen_timeout_s = (shots_dir && page < 0) ? 6 : 20, // reposo solo si no se pide pagina
+        .screen_timeout_s = (shots_dir && page < 0) ? 6 : 20, // idle only if no page is requested
     };
     ui_init(&s_hist, &cfg, NULL);
     if (page >= 0) ui_goto_page(page);
 
-    // En modo capturas la pagina cambia cada 3 s: disparamos 1,5 s despues de
-    // cada cambio, con la animacion del tileview ya terminada.
+    // In capture mode the page changes every 3 s: we shoot 1.5 s after each
+    // change, with the tileview animation already finished.
     uint32_t next_shot_ms = 1500;
     int shot_idx = 0;
     long last_vtick = -1;
@@ -193,12 +193,13 @@ int main(int argc, char **argv)
             snprintf(hhmm, sizeof(hhmm), "%02ld:%02ld",
                      (vnow_s / 3600) % 24, (vnow_s / 60) % 60);
             ui_update(&s);
-            // Bateria simulada. En interactivo va bajando para poder ver los
-            // tramos de color; en capturas se fija, o las imagenes de la
-            // documentacion salen con la bateria en rojo y parece una averia.
+            // Simulated battery. In interactive mode it runs down so you can
+            // see the colour bands; in captures it is fixed, or the
+            // documentation images come out with the battery in red and it
+            // looks like a fault.
             int bat = shots_dir ? 82 : 100 - (int)((vnow_s / 40) % 105);
             ui_set_ip("192.168.1.42");
-            ui_set_status(hhmm, true, true, "", bat < 0 ? 0 : bat, false);
+            ui_set_status(hhmm, true, true, "", bat < 0 ? 0 : bat, false, false);
             ui_tick_1s();
         }
 

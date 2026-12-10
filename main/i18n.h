@@ -1,11 +1,11 @@
-// Textos de la interfaz en varios idiomas.
+// UI text in several languages.
 //
-// Logica pura, sin ESP-IDF ni LVGL: la comparte el firmware con el simulador.
+// Pure logic, no ESP-IDF or LVGL: shared by the firmware and the simulator.
 //
-// OJO con lo que se escribe aqui: las fuentes Montserrat de LVGL solo traen
-// ASCII (0x20-0x7F) mas el grado. El aleman necesita ÄÖÜäöüß, que van en una
-// fuente de reserva aparte (ver fonts/). El espanol se escribe SIN acentos a
-// proposito: "Particulas", no "Partículas".
+// CAREFUL with what is written here: LVGL's Montserrat fonts only include
+// ASCII (0x20-0x7F) plus the degree sign. German needs ÄÖÜäöüß, which come
+// from a separate fallback font (see fonts/). Spanish is deliberately written
+// WITHOUT accents: "Particulas", not "Partículas".
 #pragma once
 
 #include "air.h"
@@ -14,19 +14,20 @@ typedef enum { LANG_ES = 0, LANG_EN, LANG_DE, LANG_COUNT } lang_t;
 
 typedef enum {
     STR_PAGE_GASES,        // "Gases"
-    STR_PAGE_CLIMATE,      // "Clima"
-    STR_PAGE_NOISE,        // "Ruido"
-    STR_ALL_OK,            // "todo en orden"
-    STR_DRIVEN_BY,         // "manda el %s"  (lleva un %s)
-    STR_WAITING,           // "esperando datos"
-    STR_GAS_HINT,          // "100 = ambiente habitual"
-    STR_NO_SENSOR,         // "sin sensor - revisa el I2C"
-    STR_WARMING,           // "sensor calentando"
-    STR_NOT_RESPONDING,    // "sensor no responde"
-    STR_SETUP_AT,          // "configura en %s"  (lleva un %s)
-    STR_NO_WIFI,           // "sin wifi"
-    STR_LBL_TEMP,          // rotulo corto de temperatura
-    STR_LBL_HUM,           // rotulo corto de humedad
+    STR_PAGE_CLIMATE,      // "Climate"
+    STR_PAGE_NOISE,        // "Noise"
+    STR_ALL_OK,            // "all clear"
+    STR_DRIVEN_BY,         // "driven by %s"  (contains a %s)
+    STR_WAITING,           // "waiting for data"
+    STR_GAS_HINT,          // "100 = typical air"
+    STR_NO_SENSOR,         // "no sensor - check I2C"
+    STR_WARMING,           // "sensor warming up"
+    STR_NOT_RESPONDING,    // "sensor not responding"
+    STR_SETUP_AT,          // "set up at %s"  (contains a %s)
+    STR_NO_WIFI,           // "no wifi"
+    STR_LBL_TEMP,          // short temperature label
+    STR_LBL_HUM,           // short humidity label
+    STR_ALARM_TAP,         // "ALARM - tap to silence" (fork)
     STR_COUNT,
 } str_id_t;
 
@@ -35,12 +36,12 @@ lang_t i18n_get_lang(void);
 const char *i18n_lang_code(lang_t lang);   // "es", "en", "de"
 lang_t i18n_lang_from_code(const char *code);
 
-// Texto en el idioma activo.
+// Text in the active language.
 const char *T(str_id_t id);
 
-// Nombre del nivel de calidad del aire en el idioma activo.
+// Name of the air quality level in the active language.
 const char *i18n_level(air_level_t lvl);
 
-// Nombre de una magnitud. Las de particulas no se traducen (PM2.5 es PM2.5
-// en todas partes); las demas si.
+// Name of a quantity. The particulate ones are not translated (PM2.5 is PM2.5
+// everywhere); the rest are.
 const char *i18n_metric(air_metric_t m);

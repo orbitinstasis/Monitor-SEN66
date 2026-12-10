@@ -1,9 +1,9 @@
-// Interfaz LVGL para la AMOLED redonda de 466x466.
+// LVGL interface for the 466x466 round AMOLED.
 //
-// Este modulo NO incluye nada de ESP-IDF: solo LVGL y la logica pura de
-// air.h / history.h. Asi el simulador de escritorio compila la misma UI.
-// El control de brillo entra como callback porque en la placa es un comando
-// del panel y en el PC no existe.
+// This module does NOT include anything from ESP-IDF: only LVGL and the pure
+// logic in air.h / history.h. That way the desktop simulator compiles the same
+// UI. Brightness control comes in as a callback because on the board it is a
+// panel command and on a PC it does not exist.
 #pragma once
 
 #include <stdbool.h>
@@ -15,49 +15,56 @@
 #define UI_PAGE_COUNT 6
 
 typedef struct {
-    uint16_t page_dwell_s;     // SIN USO: la rotacion automatica se quito,
-                               // las paginas se pasan a dedo. El campo sigue en
-                               // settings_t porque quitarlo de en medio romperia
-                               // la compatibilidad del blob de NVS.
-    uint8_t pages_mask;        // bit i = pagina i visible
-    uint16_t chart_span_min;   // ventana de las graficas
+    uint16_t page_dwell_s;     // UNUSED: automatic rotation was removed,
+                               // pages are swiped by finger. The field stays in
+                               // settings_t because removing it from the middle would
+                               // break compatibility of the NVS blob.
+    uint8_t pages_mask;        // bit i = page i visible
+    uint16_t chart_span_min;   // chart time window
     uint8_t brightness;        // 1..255
     uint8_t night_brightness;
-    uint16_t screen_timeout_s; // 0 = nunca atenuar
+    uint16_t screen_timeout_s; // 0 = never dim
+    bool show_idle_noise;      // show the noise value on the idle view (fork)
 } ui_config_t;
 
-// `hist` debe seguir vivo mientras exista la UI (la lee al redibujar).
+// `hist` must stay alive as long as the UI exists (it reads it when
+// redrawing).
 void ui_init(air_history_t *hist, const ui_config_t *cfg,
              void (*set_brightness)(uint8_t));
 
-// Refresca los valores. Llamar con el mutex de LVGL cogido.
+// Refreshes the values. Call with the LVGL mutex held.
 void ui_update(const air_sample_t *s);
 
-// Linea de estado: hora "HH:MM", indicadores de red y un mensaje opcional
-// (p.ej. "calentando", "sin sensor" o el SSID del portal).
-// `bat_pct` a -1 cuando no hay bateria conectada: entonces no se dibuja nada,
-// que un aparato enchufado no necesita indicador.
+// Status line: time "HH:MM", network indicators and an optional message (e.g.
+// "warming up", "no sensor" or the portal SSID). `bat_pct` is -1 when no
+// battery is connected. `usb` = external USB power present. Shown as: on
+// battery, level icon + percentage; plugged in, level icon + bolt (charging)
+// or plug (full) instead of the percentage; no battery, a plug only.
 void ui_set_status(const char *time_str, bool wifi, bool mqtt, const char *msg,
-                   int bat_pct, bool charging);
+                   int bat_pct, bool charging, bool usb);
 
-// Direccion IP para enseñarla en la vista de reposo. Sin ella, la unica forma
-// de saber donde esta el panel web es mirar el router. Cadena vacia = no hay.
+// IP address to show in the idle view. Without it, the only way to find the
+// web panel is to check the router. Empty string = none.
 void ui_set_ip(const char *ip);
 
-// Llamar una vez por segundo: rotacion de pagina y atenuado por inactividad.
+// Call once per second: page rotation and dimming on inactivity.
 void ui_tick_1s(void);
 
-// Fuerza el brillo normal y reinicia los temporizadores (lo llama el propio
-// tactil, pero tambien sirve al despertar por otra via).
-// Con bateria la pantalla se apaga del todo (en AMOLED apagar es apagar) y
-// mucho antes de lo configurado. Enchufado manda lo que diga el usuario.
+// Forces normal brightness and resets the timers (the touch panel itself calls
+// it, but it is also useful when waking by another route). On battery the
+// screen turns off completely (on AMOLED off means off) and much sooner than
+// configured. Plugged in, the user's setting applies.
 void ui_set_on_battery(bool on_battery);
 
-// Diagnostico: segundos de inactividad acumulados y si esta atenuada.
+// Diagnostics: accumulated seconds of inactivity and whether it is dimmed.
 void ui_idle_debug(uint32_t *idle_s, bool *dimmed, bool *idle_shown);
 
-// Salta a una pagina. La usa el simulador para capturar todas sin tener que
-// arrastrar: al quitar la rotacion automatica ya no pasan solas.
+// Jumps to a page. The simulator uses it to capture them all without dragging:
+// since automatic rotation was removed they no longer change by themselves.
 void ui_goto_page(int page);
 
 void ui_wake(void);
+
+// Shows or hides the "ALARM - tap to silence" banner on top of every page
+// (added in this fork). Cheap to call every tick: it only redraws on change.
+void ui_set_alarm(bool ringing);

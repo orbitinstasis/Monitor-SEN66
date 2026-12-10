@@ -6,7 +6,7 @@
       "password": "CONTRASENA_MQTT",
       "accessory": "mqttthing",
       "type": "airQualitySensor",
-      "name": "Calidad del aire Sensirion",
+      "name": "Sensirion Air Quality",
       "serviceNames": {
         "temperature": "Temperatura Sensirion",
         "humidity": "Humedad Sensirion"
@@ -79,7 +79,7 @@
     {
       "accessory": "mqttthing",
       "type": "occupancySensor",
-      "name": "Ruido alto",
+      "name": "High noise",
       "url": "mqtt://IP_DEL_BROKER:1883",
       "username": "USUARIO_MQTT",
       "password": "CONTRASENA_MQTT",
