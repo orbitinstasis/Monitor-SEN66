@@ -59,7 +59,7 @@ esp_err_t pmu_init(i2c_master_bus_handle_t bus)
         s_dev = NULL;
         return ESP_ERR_NOT_FOUND;
     }
-    ESP_LOGI(TAG, "PMU presente (IC type 0x%02x)", id);
+    ESP_LOGI(TAG, "PMU present (IC type 0x%02x)", id);
 
     // We only turn on what is needed to measure. We do NOT touch the rails:
     // BLDO1 powers the AMOLED and turning it off leaves the screen black with

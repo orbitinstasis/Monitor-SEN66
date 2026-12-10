@@ -46,10 +46,17 @@ static webcfg_recal_status_fn s_recal_status;
 static webcfg_fan_fn s_fan;
 static webcfg_fanclean_fn s_fanclean;
 static webcfg_history_fn s_get_history;
+static webcfg_reason_fn s_alarm_reason;   // fork.6
+static webcfg_gas_raw_fn s_gas_raw;       // fork.6
 
 void webcfg_set_fan(webcfg_fan_fn fn) { s_fan = fn; }
 void webcfg_set_fan_clean(webcfg_fanclean_fn fn) { s_fanclean = fn; }
 void webcfg_set_history(webcfg_history_fn fn) { s_get_history = fn; }
+void webcfg_set_diag(webcfg_reason_fn reason, webcfg_gas_raw_fn gas_raw)
+{
+    s_alarm_reason = reason;
+    s_gas_raw = gas_raw;
+}
 
 void webcfg_set_co2_recal(webcfg_recal_fn request, webcfg_recal_status_fn status)
 {
@@ -92,10 +99,9 @@ static const char k_page[] =
 ".pw{float:right;font-size:15px;font-weight:600;color:#94a3b8;margin-top:4px}\n"
 ".rules th{text-align:left;font-size:12px;color:#94a3b8;font-weight:600;padding:4px}\n"
 ".rules td{padding:4px;font-weight:400}\n"
-".rules td:last-child{text-align:center}\n"
 ".rules input[type=number]{padding:6px 7px;font-size:14px}\n"
 ".rules .u{color:#64748b;font-size:12px}\n"
-"button.q{margin:0 0 0 8px;padding:1px 8px;border-radius:50%;background:#334155;font-size:13px}\n"
+"button.q{margin:0 0 0 6px;padding:0 7px;min-width:22px;height:22px;line-height:22px;border-radius:11px;background:#64748b;color:#fff;font-size:13px;font-weight:700;vertical-align:middle}\n"
 ".help{background:#0f172a;border:1px solid #334155;border-radius:9px;padding:10px;margin-top:8px;font-size:13px;color:#cbd5e1}\n"
 "</style>\n"
 "<h1>Monitor SEN66<span id=pw class=pw></span></h1><div id=sub class=hint></div>\n"
@@ -104,6 +110,7 @@ static const char k_page[] =
 "\n"
 "<h2>Alarm</h2><div class=card>\n"
 "<div id=alst style='font-weight:600'>--</div>\n"
+"<div id=alwhy class=hint></div>\n"
 "<div class=row style='margin-top:12px'>\n"
 "<button type=button onclick=silence()>Silence alarm</button>\n"
 "<button type=button class=alt onclick=\"post('/api/beep?alarm=1')\">Test alarm</button>\n"
@@ -114,7 +121,7 @@ static const char k_page[] =
 "<button type=button class=alt onclick=snooze(document.getElementById('snz').value)>Snooze</button>\n"
 "<button type=button class=alt onclick=snooze(0)>Cancel snooze</button></div>\n"
 "</div>\n"
-"<div class=hint>An alarm beeps on and off and silences itself after <span id=rs>" WEB_STR(ALARM_RING_MAX_S) "</span> s. You can also silence it by touching the screen. A silenced alarm rings again only after the reading has gone back to normal and crossed the threshold again. Snooze keeps every alert quiet for that long (they are still logged); it is forgotten on restart.</div></div>\n"
+"<div class=hint>An alarm beeps on and off and silences itself after <span id=rs>" WEB_STR(ALARM_RING_MAX_S) "</span> s. You can also silence it by touching the screen. After you silence it, every alert stays quiet for <span id=qm>" WEB_STR(ALARM_QUIET_DEFAULT_MIN) "</span> min (set below, under Sound alert); the all-clear tone still plays. Snooze keeps every alert quiet for that long, all-clear included (they are still logged); Cancel snooze also ends the quiet period. Both are forgotten on restart.</div></div>\n"
 "\n"
 "<h2>Fan plug</h2><div class=card>\n"
 "<div id=tpst style='font-weight:600'>Not checked yet</div>\n"
@@ -159,8 +166,8 @@ static const char k_page[] =
 "<h2 style='margin-top:22px'>Fan smart plug (TP-Link Tapo)</h2>\n"
 "<label>Plug IP address</label><input name=tapo_host placeholder='192.168.1.50' autocomplete=off>\n"
 "<div class=grid>\n"
-"<div><label>TP-Link account email</label><input name=tapo_user autocomplete=off></div>\n"
-"<div><label>TP-Link account password</label><input name=tapo_pass type=password placeholder='(unchanged)' autocomplete=new-password></div>\n"
+"<div><label>TP-Link account email</label><input name=tapo_user autocomplete=off readonly onfocus=\"this.removeAttribute('readonly')\"></div>\n"
+"<div><label>TP-Link account password</label><input name=tapo_pass type=password placeholder='(unchanged)' autocomplete=new-password readonly onfocus=\"this.removeAttribute('readonly')\"></div>\n"
 "</div>\n"
 "<div class=hint>The same email and password as the Tapo app; the email is case-sensitive. In the Tapo app, turn on Me &gt; Tapo Lab &gt; Third-Party Compatibility, and give the plug a fixed IP address in your router. Leave the IP empty to disable. The password is stored on this device in plain text, like the WiFi password. Some newer plug firmware uses a protocol this device does not speak; the Check button will say so.</div>\n"
 "\n"
@@ -173,6 +180,11 @@ static const char k_page[] =
 "<label>Dimmed brightness <span class=val id=nv></span></label>\n"
 "<input name=night_brightness type=range min=0 max=255 oninput=vivo(this)>\n"
 "<div class=hint>Applied instantly so you can see them; saved when you press Save.</div>\n"
+"<div class=grid>\n"
+"<div><label>Minimum brightness</label><input name=brightness_min type=number min=0 max=128></div>\n"
+"<div class=pg style='margin-top:36px'><input type=checkbox name=show_units id=su><span>Show units on the screen</span></div>\n"
+"</div>\n"
+"<div class=hint>The Brightness slider cannot go below the minimum (a very low setting makes the screen look switched off). The dimmed brightness is not limited by it.</div>\n"
 "<div class=grid>\n"
 "<div><label>Dim after</label><select name=screen_timeout_s>\n"
 "<option value=0>Never</option><option value=30>30 seconds</option>\n"
@@ -208,7 +220,7 @@ static const char k_page[] =
 "\n"
 "<h2 style='margin-top:22px'>Sound alert</h2>\n"
 "<div class=hint>Tick the readings that should sound the alarm. It rings when a reading reaches <b>Alert at</b>, and can ring again only after the reading has dropped to <b>Re-arm at</b>, so a value hovering near the limit does not beep on and off. Press <b>?</b> (or hover over it) for suggested values.</div>\n"
-"<table class=rules><thead><tr><th>On</th><th>Reading</th><th>Alert at</th><th>Re-arm at</th><th></th></tr></thead><tbody id=rules></tbody></table>\n"
+"<table class=rules><thead><tr><th>On</th><th>Reading</th><th>Alert at</th><th>Re-arm at</th></tr></thead><tbody id=rules></tbody></table>\n"
 "<div id=rhelp class=help hidden></div>\n"
 "<div class=pg style='margin-top:14px'><input type=checkbox name=alarm_voc_rise_en id=vre><span>Also alert on a sudden VOC jump</span><button type=button class=q id=q_rise onclick=\"help('rise')\">?</button></div>\n"
 "<div class=grid>\n"
@@ -224,6 +236,7 @@ static const char k_page[] =
 "<div><label>Tone (Hz)</label><input name=alarm_beep_hz type=number min=" WEB_STR(ALARM_BEEP_HZ_MIN) " max=" WEB_STR(ALARM_BEEP_HZ_MAX) " step=10></div>\n"
 "<div><label>Silence itself after (s)</label><input name=alarm_ring_s type=number min=" WEB_STR(ALARM_RING_S_MIN) " max=" WEB_STR(ALARM_RING_S_MAX) "></div>\n"
 "<div><label>Default snooze (minutes)</label><input name=alarm_snooze_min type=number min=1 max=" WEB_STR(ALARM_SNOOZE_MAX_MIN) "></div>\n"
+"<div><label>After silencing, stay quiet for (minutes)</label><input name=alarm_quiet_min type=number min=0 max=" WEB_STR(ALARM_QUIET_MAX_MIN) "></div>\n"
 "</div>\n"
 "<div class=hint>Saved with the rest of the form. Use Test alarm (top of the page) after saving to hear it.</div>\n"
 "\n"
@@ -278,9 +291,9 @@ static const char k_page[] =
 "<div id=bkmsg class=hint></div></div>\n"
 "\n"
 "<script>\n"
-"const M={co2:['CO2','ppm'],pm25:['PM2.5','ug/m3'],pm10:['PM10','ug/m3'],\n"
-"pm1:['PM1.0','ug/m3'],pm4:['PM4.0','ug/m3'],temperature:['Temperature','C'],\n"
-"humidity:['Humidity','%'],voc:['VOC','index'],nox:['NOx','index'],noise:['Noise','dB']};\n"
+"const M={co2:['CO2','ppm',0],pm1:['PM1.0','ug/m3',1],pm25:['PM2.5','ug/m3',1],\n"
+"pm4:['PM4.0','ug/m3',1],pm10:['PM10','ug/m3',1],temperature:['Temperature','C',1],\n"
+"humidity:['Humidity','%',1],voc:['VOC','index',0],nox:['NOx','index',0],noise:['Noise','dB',0]};\n"
 "const NIV={good:'Good',fair:'Fair',moderate:'Moderate',poor:'Poor',bad:'Very poor'};\n"
 "let RM={},HS='';\n"
 "const HT={\n"
@@ -299,9 +312,9 @@ static const char k_page[] =
 "function esc(t){return String(t).replace(/[&<>\"']/g,c=>'&#'+c.charCodeAt(0)+';')}\n"
 "function rules(c){RM=c;const R=c.rules||[];let h='';\n"
 " for(const r of R){const st=r.dec?'0.1':'1',lim=' min='+r.min+' max='+r.max+' step='+st;\n"
-"  h+='<tr><td><input type=checkbox name=rule_'+r.k+'_en></td><td>'+esc(r.name)+' <span class=u>'+esc(r.unit)+'</span></td>'\n"
-"   +'<td><input type=number name=rule_'+r.k+'_on'+lim+'></td><td><input type=number name=rule_'+r.k+'_off'+lim+'></td>'\n"
-"   +'<td><button type=button class=q id=q_'+r.k+' onclick=\"help(\\''+r.k+'\\')\">?</button></td></tr>'}\n"
+"  h+='<tr><td><input type=checkbox name=rule_'+r.k+'_en></td><td>'+esc(r.name)+' <span class=u>'+esc(r.unit)+'</span>'\n"
+"   +'<button type=button class=q id=q_'+r.k+' onclick=\"help(\\''+r.k+'\\')\">?</button></td>'\n"
+"   +'<td><input type=number name=rule_'+r.k+'_on'+lim+'></td><td><input type=number name=rule_'+r.k+'_off'+lim+'></td></tr>'}\n"
 " document.getElementById('rules').innerHTML=h;\n"
 " for(const r of R){const b=document.getElementById('q_'+r.k);if(b&&HT[r.k])b.title=HT[r.k](r)}\n"
 " for(const k of ['rise','sound'])document.getElementById('q_'+k).title=HT[k]()}\n"
@@ -316,7 +329,8 @@ static const char k_page[] =
 "async function refresh(){const s=await(await fetch('/api/state')).json();\n"
 " document.getElementById('sub').textContent=s.name+' - v'+s.version+' - '+s.id+' - '+s.ip;\n"
 " let h='';for(const k in M){if(!(k in s))continue;const v=s[k];\n"
-"  h+='<tr><td>'+M[k][0]+'</td><td>'+(v==null?'--':v+' '+M[k][1])+'</td></tr>'}\n"
+"  h+='<tr><td>'+M[k][0]+'</td><td>'+(v==null?'--':Number(v).toFixed(M[k][2])+' '+M[k][1])+'</td></tr>'}\n"
+" if(s.voc_raw!=null||s.nox_raw!=null)h+='<tr><td>Gas sensor raw (VOC / NOx ticks)</td><td>'+(s.voc_raw!=null?s.voc_raw:'--')+' / '+(s.nox_raw!=null?s.nox_raw:'--')+'</td></tr>';\n"
 " h+='<tr><td>Air quality</td><td>'+(NIV[s.level]||s.level||'--')+'</td></tr>';\n"
 " h+='<tr><td>Sensor</td><td class='+(s.sensor=='OK'?'ok':'warn')+'>'+s.sensor+'</td></tr>';\n"
 " h+='<tr><td>Home Assistant</td><td class='+(s.mqtt?'ok':'warn')+'>'+(s.mqtt?'connected':'not connected')+'</td></tr>';\n"
@@ -329,13 +343,15 @@ static const char k_page[] =
 " document.getElementById('st').innerHTML=h;\n"
 " if(s.co2_recal)document.getElementById('frcmsg').textContent=s.co2_recal;\n"
 " const a=document.getElementById('alst');\n"
+" document.getElementById('alwhy').textContent=s.ringing&&s.alarm_reason?('Cause: '+s.alarm_reason):'';\n"
 " if(s.ringing){a.textContent='ALARM RINGING';a.style.color='#ef4444'}\n"
 " else if(s.snooze_s>0){a.textContent='Alerts snoozed: '+Math.ceil(s.snooze_s/60)+' min left';a.style.color='#facc15'}\n"
+" else if(s.quiet_s>0){a.textContent='Quiet after silencing: '+Math.ceil(s.quiet_s/60)+' min left';a.style.color='#facc15'}\n"
 " else{a.textContent='No alarm ringing';a.style.color='#22c55e'}}\n"
 "async function silence(){await post('/api/silence');refresh()}\n"
 "async function tapo(a){const e=document.getElementById('tpst');e.textContent='Talking to the plug...';e.style.color='#94a3b8';\n"
 " try{const r=await(await fetch('/api/tapo?do='+a,{method:'POST'})).json();\n"
-"  e.textContent=r.ok?('Fan '+(r.on?'ON':'OFF')):('Error: '+r.msg);e.style.color=r.ok?(r.on?'#22c55e':'#94a3b8'):'#ef4444'}\n"
+"  e.textContent=r.ok?('Fan '+(r.on?'ON':'OFF')+(r.unconfirmed?' (sent; the plug did not confirm it, press Check)':'')):('Error: '+r.msg);e.style.color=r.ok?(r.unconfirmed?'#facc15':(r.on?'#22c55e':'#94a3b8')):'#ef4444'}\n"
 " catch(x){e.textContent='No answer from the monitor';e.style.color='#ef4444'}}\n"
 "async function snooze(m){await post('/api/snooze?min='+(parseInt(m)||0));refresh()}\n"
 "async function load(){const c=await(await fetch('/api/settings')).json();\n"
@@ -345,6 +361,8 @@ static const char k_page[] =
 "  const p5=document.getElementById('pg5');if(p5&&p5.parentElement)p5.parentElement.style.display='none'}\n"
 " if(c.alarm_snooze_min)document.getElementById('snz').value=c.alarm_snooze_min;\n"
 " if(c.alarm_ring_s)document.getElementById('rs').textContent=c.alarm_ring_s;\n"
+" if(c.alarm_quiet_min!=null)document.getElementById('qm').textContent=c.alarm_quiet_min;\n"
+" if(c.brightness_min!=null)document.forms.f.brightness.min=Math.max(1,c.brightness_min);\n"
 " for(const [k,v] of Object.entries(c)){\n"
 "  if(k=='pages_mask'){for(let i=0;i<6;i++)document.getElementById('pg'+i).checked=!!(v>>i&1);continue}\n"
 "  const e=document.forms.f[k];if(!e||!e.type)continue;\n"
@@ -376,6 +394,9 @@ static const char k_page[] =
 "async function restore(){const f=document.getElementById('bk').files[0];\n"
 " const m=document.getElementById('bkmsg');if(!f){m.textContent='Choose a file';return}\n"
 " let d;try{d=JSON.parse(await f.text())}catch(e){m.textContent='Not a valid JSON file';return}\n"
+" const legacy=d&&typeof d.wifi_ssid=='string'&&typeof d.device_name=='string'&&typeof d.brightness=='number';\n"
+" if(!d||typeof d!='object'||(d.backup_of!=='monitor-sen66'&&!legacy)){m.textContent='Not a backup made by this panel: nothing restored';return}\n"
+" if(!confirm('Restore the settings from this file and restart?'))return;\n"
 " const r=await fetch('/api/settings',{method:'POST',body:JSON.stringify(d)});\n"
 " m.textContent=r.ok?'Restored. Restarting...':'Error restoring'}\n"
 "const U={voc:'index',nox:'index',pm25:'ug/m3',pm1:'ug/m3',pm4:'ug/m3',pm10:'ug/m3',co2:'ppm',temperature:'C',humidity:'%',noise:'dB'};\n"
@@ -427,15 +448,36 @@ static esp_err_t h_state(httpd_req_t *req)
         snprintf(sensor, sizeof(sensor), "no response");
     }
 
-    char json[1280];
+    char json[1536]; // fork.6: +alarm reason, quiet time, raw gas ticks
     int n = snprintf(json, sizeof(json),
         "{\"name\":\"%s\",\"version\":\"%s\",\"id\":\"%s\",\"ip\":\"%s\","
         "\"rssi\":%d,\"mqtt\":%s,\"sensor\":\"%s\",\"age_s\":%u,",
         settings_get()->device_name, APP_VERSION, net_device_id(),
         net_ip()[0] ? net_ip() : "no IP", net_rssi(),
         ha_mqtt_connected() ? "true" : "false", sensor, (unsigned)s.age_s);
-    n += snprintf(json + n, sizeof(json) - n, "\"ringing\":%s,\"snooze_s\":%u,",
-                  sound_ringing() ? "true" : "false", (unsigned)sound_snooze_left_s());
+    n += snprintf(json + n, sizeof(json) - n, "\"ringing\":%s,\"snooze_s\":%u,\"quiet_s\":%u,",
+                  sound_ringing() ? "true" : "false", (unsigned)sound_snooze_left_s(),
+                  (unsigned)sound_quiet_left_s());
+    if (s_alarm_reason) {
+        // ASCII from app_main (metric label, number, unit): no quotes or
+        // backslashes, but escape anyway so the JSON cannot break.
+        char why[48], esc[2 * sizeof(why)];
+        s_alarm_reason(why, sizeof(why));
+        size_t j = 0;
+        for (size_t i = 0; why[i] && j + 2 < sizeof(esc); i++) {
+            if (why[i] == '"' || why[i] == '\\') esc[j++] = '\\';
+            esc[j++] = why[i];
+        }
+        esc[j] = '\0';
+        if (esc[0]) n += snprintf(json + n, sizeof(json) - n, "\"alarm_reason\":\"%s\",", esc);
+    }
+    if (s_gas_raw) {
+        uint16_t rv, rn;
+        if (s_gas_raw(&rv, &rn)) {
+            if (rv != 0xFFFF) n += snprintf(json + n, sizeof(json) - n, "\"voc_raw\":%u,", rv);
+            if (rn != 0xFFFF) n += snprintf(json + n, sizeof(json) - n, "\"nox_raw\":%u,", rn);
+        }
+    }
 
     uint32_t idle_s = 0; bool dimmed = false, idle_shown = false;
     ui_idle_debug(&idle_s, &dimmed, &idle_shown);
@@ -532,6 +574,13 @@ static void json_alarm(char *buf, size_t len, int *n, const settings_t *c)
             c->alarm_ring_s, c->alarm_snooze_min);
 }
 
+// fork.6 keys, shared by GET /api/settings and the backup (leading comma).
+static void json_fork6(char *buf, size_t len, int *n, const settings_t *c)
+{
+    jappend(buf, len, n, ",\"brightness_min\":%u,\"show_units\":%d,\"alarm_quiet_min\":%u",
+            c->brightness_min, c->show_units ? 1 : 0, c->alarm_quiet_min);
+}
+
 // Ranges and suggested defaults of every rule, for the panel's table and its
 // help text. Only in GET /api/settings, not in the backup.
 static void json_rule_meta(char *buf, size_t len, int *n)
@@ -584,6 +633,7 @@ static esp_err_t h_settings_get(httpd_req_t *req)
         c->temp_offset_dc / 10.0f, c->altitude_m, c->co2_asc ? 1 : 0,
         c->noise_offset_db, c->tapo_host, c->tapo_user);
     json_alarm(json, SETTINGS_JSON_MAX, &n, c);
+    json_fork6(json, SETTINGS_JSON_MAX, &n, c);
     jappend(json, SETTINGS_JSON_MAX, &n, ",");
     json_rule_meta(json, SETTINGS_JSON_MAX, &n);
     jappend(json, SETTINGS_JSON_MAX, &n, "}");
@@ -738,7 +788,11 @@ static esp_err_t h_settings_post(httpd_req_t *req)
     if (get_num(root, "alarm_beep_hz", &d))      c->alarm_beep_hz = num_u16(d, ALARM_BEEP_HZ_MIN, ALARM_BEEP_HZ_MAX);
     if (get_num(root, "alarm_ring_s", &d))       c->alarm_ring_s = num_u16(d, ALARM_RING_S_MIN, ALARM_RING_S_MAX);
     if (get_num(root, "alarm_snooze_min", &d))   c->alarm_snooze_min = num_u16(d, 1, ALARM_SNOOZE_MAX_MIN);
+    if (get_num(root, "alarm_quiet_min", &d))    c->alarm_quiet_min = num_u16(d, 0, ALARM_QUIET_MAX_MIN);
+    if (get_num(root, "brightness_min", &d))     c->brightness_min = (uint8_t)num_u16(d, 0, SETTINGS_BRIGHTNESS_MIN_MAX);
+    if (get_num(root, "show_units", &d))         c->show_units = (d != 0);
     cJSON_Delete(root);
+    settings_sanitize_display(c); // brightness never below its floor
 
     // Hysteresis only exists if the re-arm level is BELOW the alert level.
     // Equal or reversed, the alert would trigger and cancel in the same
@@ -798,20 +852,25 @@ static esp_err_t h_backup(httpd_req_t *req)
         return ESP_FAIL;
     }
     int n = 0;
+    // fork.6: a marker so the panel can refuse to restore files that are not
+    // backups made here (it still accepts older backups by their keys).
     jappend(json, SETTINGS_JSON_MAX, &n,
-        "{\"wifi_ssid\":\"%s\",\"mqtt_uri\":\"%s\",\"mqtt_user\":\"%s\","
+        "{\"backup_of\":\"monitor-sen66\",\"backup_version\":\"%s\","
+        "\"wifi_ssid\":\"%s\",\"mqtt_uri\":\"%s\",\"mqtt_user\":\"%s\","
         "\"mqtt_prefix\":\"%s\",\"device_name\":\"%s\",\"lang\":\"%s\","
         "\"tz\":\"%s\",\"ntp\":\"%s\",\"brightness\":%u,"
         "\"night_brightness\":%u,\"screen_timeout_s\":%u,\"page_dwell_s\":%u,"
         "\"chart_span_min\":%u,\"pages_mask\":%u,\"temp_offset\":%.1f,"
         "\"altitude_m\":%u,\"co2_asc\":%d,\"noise_offset_db\":%d,"
         "\"tapo_host\":\"%s\",\"tapo_user\":\"%s\",",
+        APP_VERSION,
         c->wifi_ssid, c->mqtt_uri, c->mqtt_user, c->mqtt_prefix, c->device_name,
         c->lang, c->tz, c->ntp, c->brightness, c->night_brightness,
         c->screen_timeout_s, c->page_dwell_s, c->chart_span_min, c->pages_mask,
         c->temp_offset_dc / 10.0, c->altitude_m, c->co2_asc ? 1 : 0,
         c->noise_offset_db, c->tapo_host, c->tapo_user);
     json_alarm(json, SETTINGS_JSON_MAX, &n, c);
+    json_fork6(json, SETTINGS_JSON_MAX, &n, c);
 
     if (con_secretos) {
         jappend(json, SETTINGS_JSON_MAX, &n,
@@ -935,8 +994,9 @@ static esp_err_t h_beep(httpd_req_t *req)
     char q[16], v[4];
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
         httpd_query_key_value(q, "alarm", v, sizeof(v)) == ESP_OK && v[0] == '1') {
-        if (sound_snooze_left_s()) {
-            httpd_resp_sendstr(req, "alerts are snoozed: cancel the snooze to test the alarm");
+        if (sound_snooze_left_s() || sound_quiet_left_s()) {
+            httpd_resp_sendstr(req, "alerts are snoozed or quiet after a silence: "
+                                    "press Cancel snooze to test the alarm");
             return ESP_OK;
         }
         sound_ring_start();
@@ -948,12 +1008,16 @@ static esp_err_t h_beep(httpd_req_t *req)
     return ESP_OK;
 }
 
-// Silence the alarm that is ringing now. It does not snooze: the next alarm
-// still rings.
+// Silence the alarm that is ringing now. fork.6: every alert then stays quiet
+// for alarm_quiet_min minutes (0 = the next alarm rings straight away).
 static esp_err_t h_silence(httpd_req_t *req)
 {
-    sound_ring_stop();
-    return httpd_resp_sendstr(req, "alarm silenced");
+    const uint16_t q = settings_get()->alarm_quiet_min;
+    sound_silence(q);
+    char msg[64];
+    if (q) snprintf(msg, sizeof(msg), "alarm silenced; quiet for %u min", q);
+    else snprintf(msg, sizeof(msg), "alarm silenced");
+    return httpd_resp_sendstr(req, msg);
 }
 
 // Snooze every alert for ?min=N minutes (default: the alarm_snooze_min setting);
@@ -998,8 +1062,9 @@ static esp_err_t h_tapo(httpd_req_t *req)
     }
     msg[j] = '\0';
     char json[384]; // fits the longest escaped msg
-    int n = snprintf(json, sizeof(json), "{\"ok\":%s,\"on\":%s,\"msg\":\"%s\"}",
-                     r.ok ? "true" : "false", r.on ? "true" : "false", msg);
+    int n = snprintf(json, sizeof(json), "{\"ok\":%s,\"on\":%s,\"unconfirmed\":%s,\"msg\":\"%s\"}",
+                     r.ok ? "true" : "false", r.on ? "true" : "false",
+                     r.unconfirmed ? "true" : "false", msg);
     if (n < 0 || n >= (int)sizeof(json)) n = snprintf(json, sizeof(json), "{\"ok\":false,\"on\":false,\"msg\":\"reply too long\"}");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, json, n);
@@ -1073,6 +1138,8 @@ static esp_err_t h_brightness(httpd_req_t *req)
         return ESP_FAIL;
     }
     int b = atoi(v);
+    const int bmin = settings_get()->brightness_min; // fork.6
+    if (b < bmin) b = bmin;
     if (b < 1) b = 1;
     if (b > 255) b = 255;
     display_set_brightness((uint8_t)b);

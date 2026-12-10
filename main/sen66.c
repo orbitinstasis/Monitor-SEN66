@@ -23,6 +23,7 @@ static const char *TAG = "sen66";
 #define CMD_STOP_MEASUREMENT    0x0104
 #define CMD_GET_DATA_READY      0x0202
 #define CMD_READ_VALUES         0x0300
+#define CMD_READ_RAW_VALUES     0x0405 // SEN66: RH, T, VOC ticks, NOx ticks, CO2
 #define CMD_FAN_CLEAN           0x5607
 #define CMD_TEMP_OFFSET         0x60B2
 #define CMD_VOC_ALGO_STATE      0x6181
@@ -444,6 +445,27 @@ void sen66_status_text(uint32_t status, char *buf, size_t len)
 // Everything that touches the bus goes through here: a write-wait-read
 // sequence must be atomic with respect to the other tasks.
 esp_err_t sen66_read(air_sample_t *out) { return SEN66_GUARDED(sen66_read_unlocked(out)); }
+
+// fork.6 diagnostic. "Read Measured Raw Values" for the SEN66 (0x0405, 20 ms,
+// only while measuring) returns five words: raw RH (int16 / 100), raw T
+// (int16 / 200), raw VOC ticks (uint16), raw NOx ticks (uint16) and raw CO2
+// (uint16 ppm). Unknown = 0xFFFF; the NOx ticks read 0xFFFF for the first
+// 10-11 s after power-on. Word order and code checked against Sensirion's
+// SEN6x documentation as quoted by the sen66-interface and python-i2c-sen65
+// drivers (10-12-2026). Ticks are proportional to the log of the sensor
+// resistance: a working pixel wobbles by a few ticks even in clean air.
+static esp_err_t sen66_read_gas_raw_unlocked(uint16_t *voc, uint16_t *nox)
+{
+    uint16_t w[5];
+    ESP_RETURN_ON_ERROR(cmd_query(CMD_READ_RAW_VALUES, 20, w, 5), TAG, "raw values");
+    *voc = w[2];
+    *nox = w[3];
+    return ESP_OK;
+}
+esp_err_t sen66_read_gas_raw(uint16_t *voc, uint16_t *nox)
+{
+    return SEN66_GUARDED(sen66_read_gas_raw_unlocked(voc, nox));
+}
 esp_err_t sen66_serial(char *buf, size_t len) { return SEN66_GUARDED(sen66_serial_unlocked(buf, len)); }
 esp_err_t sen66_product_name(char *buf, size_t len) { return SEN66_GUARDED(sen66_product_name_unlocked(buf, len)); }
 esp_err_t sen66_version(uint8_t *ma, uint8_t *mi) { return SEN66_GUARDED(sen66_version_unlocked(ma, mi)); }

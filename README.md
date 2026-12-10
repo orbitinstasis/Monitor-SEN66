@@ -197,8 +197,9 @@ When any alert triggers, the **alarm rings**: by default a beep of 0.5 s,
 0.5 s of silence, repeated. It stops when:
 
 - you press **Silence alarm** in the web panel's Alarm card, or **touch the
-  screen** (a red "ALARM - tap to silence" banner shows while it rings; the
-  screen wakes up if it was dimmed);
+  screen** (a red banner shows while it rings, naming what set it off, e.g.
+  "CO2 high: 1250 ppm" or "VOC jump: 312", with "+1" if another rule is also
+  active; the screen wakes up if it was dimmed);
 - the **auto-silence** time passes (default 30 s), so it never rings
   indefinitely when nobody is home;
 - every threshold alarm is back to normal (then the falling "all clear" tone
@@ -207,6 +208,13 @@ When any alert triggers, the **alarm rings**: by default a beep of 0.5 s,
 A silenced alarm only rings again after the reading has gone back to normal
 and crossed the threshold again. The VOC jump alert re-arms quietly when the
 rise settles, with no "all clear" tone, because the air may still be bad.
+
+**Quiet after silencing** (fork.6): one smoke event trips several rules in a
+row (VOC jump, VOC, CO₂, PM2.5), and each used to start a new ring. Now,
+after you silence the alarm, every alert stays quiet for a set time (setting
+"After silencing, stay quiet for", default 15 minutes, 0 = off). Alerts are
+still logged and the screen keeps its colours; the "all clear" tone still
+plays during the quiet period. Cancel snooze ends it early.
 
 **Snooze**: the Alarm card has a minutes box and Snooze / Cancel snooze
 buttons. While snoozed, alerts are still detected and logged but do not ring,
@@ -223,12 +231,14 @@ not mistaken for one; if you change it, keep it that way.
 
 API: `POST /api/silence`, `POST /api/snooze?min=N` (0 cancels; without
 `min`, the saved default), `POST /api/beep?alarm=1` (test); `GET
-/api/state` reports `ringing` and `snooze_s`. In `GET/POST /api/settings`
+/api/state` reports `ringing`, `snooze_s`, `quiet_s` and, while ringing,
+`alarm_reason`. In `GET/POST /api/settings`
 and the backup, each rule is `rule_<key>_en`, `rule_<key>_on`,
 `rule_<key>_off` with `<key>` one of `pm1 pm25 pm4 pm10 humidity temperature
 voc nox co2 noise`; the rest are `alarm_voc_rise_en`, `alarm_voc_rise`,
 `alarm_voc_rise_min`, `alarm_beep_on_ms`, `alarm_beep_off_ms`,
-`alarm_beep_hz`, `alarm_ring_s`, `alarm_snooze_min`, `alarm_volume`. Backups
+`alarm_beep_hz`, `alarm_ring_s`, `alarm_snooze_min`, `alarm_quiet_min`,
+`alarm_volume`. Backups
 from upstream (`alarm_enabled`, `alarm_co2_ppm`, `alarm_clear_ppm`) still
 restore into the CO₂ rule.
 
@@ -792,6 +802,78 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 at version **1.7.3** (`main/version.h`), taken as a source snapshot (ZIP, no
 git history) in December 2026. To see exactly what this fork changed, diff
 against upstream 1.7.3.
+
+### [1.7.3-fork.6] - 2026-12-10
+
+First batch after the fork's first real build and flash (fork.5 built first
+time with ESP-IDF 5.5.6, ran on the device, and the owner worked through the
+device checklist). Fixes the failures from that checklist. Built and checked
+on the PC only (host tests, and screen renders from a headless build of the
+simulator); not yet flashed.
+
+#### Fixed
+
+- **Tapo "request failed (HTTP 403)"** on Fan on/off, now and then. Each
+  press did a fresh handshake, and the plug sometimes refused the session;
+  the 403 came either on the switch (plug did not switch) or on the read-back
+  (plug switched, panel said error). Now the KLAP session is kept between
+  presses until its TIMEOUT, a 403 gets one new handshake and one retry (as
+  python-kasa does), and when only the read-back fails the panel says "sent,
+  not confirmed" instead of an error. `main/tapo.c`, `main/tapo.h`,
+  `main/webcfg.c`; test: fake plug that drops sessions, and a check that a
+  4-call round now needs 1 handshake instead of 4.
+- **Repeated alarms after silencing.** See "Quiet after silencing" in Sound
+  alerts: new setting, default 15 min. `main/sound.c/h`, `main/app_main.c`,
+  `main/webcfg.c`, `main/settings.c/h`, `main/alarm_config.h`.
+- **Idle view: the IP sat on the VOC reading.** IP moved from +126 to +140;
+  the battery/USB indicator from +148 to +162 (owner asked for it lower; it
+  also sat on the charts' band) and the status message line down with it.
+  `main/ui.c`.
+- **Restore accepted any JSON file.** Backups now carry
+  `"backup_of":"monitor-sen66"` and the firmware version; the panel refuses
+  a file that has neither the marker nor the keys of an older backup, and
+  asks before restoring. `main/webcfg.c`.
+- **The Tapo password looked saved and revealable** after saving: the
+  firmware never sends it back, it was the browser's password manager
+  filling in the saved login. The two Tapo fields now stay read-only until
+  clicked, which stops the autofill. `main/webcfg.c`.
+- Two Spanish log lines translated ("connected, IP", "PMU present").
+  `main/net.c`, `main/pmu_axp2101.c`.
+- `display.c` built with warnings when `DISPLAY_PSRAM_BUFFER` was 0; the
+  staging code is now compiled only when used.
+
+#### Added
+
+- **Alarm banner names the cause** ("CO2 high: 1250 ppm", "VOC jump: 312",
+  "+N" for other active rules), on two lines with "tap to silence"; the web
+  panel's Alarm card shows it too. `main/app_main.c`, `main/ui.c/h`,
+  `main/i18n.c/h`, `main/webcfg.c`.
+- **Units on/off** ("Show units on the screen", web panel, default on):
+  hides every unit on the screen; the web panel keeps its units.
+  `main/settings.c/h`, `main/ui.c/h`, `main/webcfg.c`, `sim/main.c`.
+- **Minimum brightness** (web panel, default 10 of 255): the Brightness
+  slider cannot go below it, and a saved brightness is raised to it. The
+  owner's screen looked dead after upstream's brightness of 1 carried over.
+  The dimmed brightness is not limited. `main/settings.c/h`, `main/webcfg.c`.
+- **NOx diagnostic**: the web panel shows the SEN66's raw VOC and NOx ticks
+  (command 0x0405, read every 5 s). NOx stayed at index 1 even next to a
+  lighter flame; a working gas pixel's raw ticks wobble constantly, a dead
+  one stays flat. `main/sen66.c/h`, `main/app_main.c`, `main/webcfg.c`.
+- `sim/headless_sdl.h` and `sim/build_headless.sh`: builds the simulator
+  without SDL and saves captures (including the alarm banner layer), so the
+  screen layout can be checked on a machine with no display or SDL.
+
+#### Changed
+
+- Temperature's unit on the screen is drawn at 16 px: a 14 px capital "C"
+  next to 22 px digits read as a lowercase "c". `main/ui.c`.
+- Web panel: "Right now" lists PM1.0, PM2.5, PM4.0, PM10 in size order and
+  prints each reading with its decimals (1.0 instead of 1); the "?" help
+  buttons are larger and brighter and sit next to the reading's name.
+  `main/webcfg.c`.
+- `APP_VERSION` is `1.7.3-fork.6`.
+- Settings: three fields appended at the end (`brightness_min`,
+  `alarm_quiet_min`, `show_units`); older settings load with their defaults.
 
 ### [1.7.3-fork.5] - 2026-12-09
 

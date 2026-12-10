@@ -56,9 +56,13 @@ static bool s_disp_on = true;
 // If the screen feels slower than before, this is the first suspect: set
 // DISPLAY_PSRAM_BUFFER to 0 to go back to the old internal buffer, or try more
 // staging rows. (Owner asked to be reminded of this if he reports slowness.)
+// Owner's A/B on the device (10-12-2026): at 0, swiping is smoother but the
+// screen tears and only 32 KB of internal heap is left at boot (82 KB at 1).
+// Kept at 1; tear-free sync on the TE pin is planned (CLAUDE.md, fork.7).
 #define DISPLAY_PSRAM_BUFFER 1
 #define DISPLAY_STAGE_ROWS   16   // even: keeps every strip 2 px aligned
 
+#if DISPLAY_PSRAM_BUFFER // fork.6: compiled only when used (no unused warnings at 0)
 static esp_lcd_panel_t s_stage_panel;   // wrapper handed to esp_lvgl_port
 static esp_lcd_panel_handle_t s_real_panel;
 static uint16_t *s_stage;               // 2 slots of H_RES x DISPLAY_STAGE_ROWS
@@ -97,6 +101,7 @@ static esp_err_t stage_set_gap(esp_lcd_panel_t *p, int x, int y) { (void)p; retu
 static esp_err_t stage_invert(esp_lcd_panel_t *p, bool inv) { (void)p; return esp_lcd_panel_invert_color(s_real_panel, inv); }
 static esp_err_t stage_on_off(esp_lcd_panel_t *p, bool on) { (void)p; return esp_lcd_panel_disp_on_off(s_real_panel, on); }
 static esp_err_t stage_sleep(esp_lcd_panel_t *p, bool sl) { (void)p; return esp_lcd_panel_disp_sleep(s_real_panel, sl); }
+#endif // DISPLAY_PSRAM_BUFFER
 
 // Returns the panel handle to give esp_lvgl_port: the staging wrapper if the
 // staging buffers could be allocated, otherwise the real panel (and *psram is

@@ -5,8 +5,10 @@ Written independently of the C code, following python-kasa's KlapTransportV2
 and KlapEncryptionSession, so a shared misunderstanding is less likely (but
 not impossible: both follow the same public description of the protocol).
 
-Usage: fake_tapo_plug.py PORT EMAIL PASSWORD [--mode ok|tpap]
+Usage: fake_tapo_plug.py PORT EMAIL PASSWORD [--mode ok|tpap] [--expire N]
   --mode tpap  answers handshake1 with 403, like a plug on newer firmware.
+  --expire N   forgets a session after N requests (the next one gets 403),
+               like the owner's plug did now and then (fork.6 retry test).
 """
 import hashlib, json, os, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +18,8 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 PORT, EMAIL, PASSWORD = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 MODE = sys.argv[sys.argv.index('--mode') + 1] if '--mode' in sys.argv else 'ok'
+EXPIRE = int(sys.argv[sys.argv.index('--expire') + 1]) if '--expire' in sys.argv else 0
+stats = {'handshakes': 0, 'dropped': 0}
 sha256 = lambda b: hashlib.sha256(b).digest()
 sha1 = lambda b: hashlib.sha1(b).digest()
 AUTH = sha256(sha1(EMAIL.encode()) + sha1(PASSWORD.encode()))
@@ -57,7 +61,8 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/app/handshake1':
             if MODE == 'tpap': return self.reply(403)
             if len(body) != 16: return self.reply(400)
-            remote = os.urandom(16); sid = os.urandom(8).hex().upper()
+            remote = os.urandom(16); sid = os.urandom(8).hex().upper(); stats['handshakes'] += 1
+            print('handshake', stats['handshakes'], flush=True)
             sessions[sid] = {'local': body, 'remote': remote, 'ok': False}
             return self.reply(200, remote + sha256(body + remote + AUTH),
                               [('Set-Cookie', f'TP_SESSIONID={sid};TIMEOUT=86400')])
@@ -73,6 +78,10 @@ class H(BaseHTTPRequestHandler):
             if seq != sess.seq + 1: return self.reply(400)
             sess.seq = seq
             req = json.loads(sess.decrypt(body, seq))
+            s['n'] = s.get('n', 0) + 1
+            if EXPIRE and s['n'] >= EXPIRE:   # serve this one, drop the session after it
+                del sessions[cookie]; stats['dropped'] += 1
+                print('dropped session; handshakes so far', stats['handshakes'], flush=True)
             if req['method'] == 'set_device_info':
                 state['on'] = bool(req['params']['device_on']); res = {'error_code': 0}
             elif req['method'] == 'get_device_info':

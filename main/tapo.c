@@ -11,6 +11,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 
 static const char *TAG = "tapo";
 
@@ -19,6 +20,7 @@ static const char *TAG = "tapo";
 
 typedef struct {
     char cookie[96]; // "TP_SESSIONID=..." from the handshake1 reply
+    int timeout_s;   // TIMEOUT=... from the same header (0 = not sent)
 } hdr_ctx_t;
 
 static esp_err_t on_event(esp_http_client_event_t *evt)
@@ -33,6 +35,8 @@ static esp_err_t on_event(esp_http_client_event_t *evt)
             memcpy(ctx->cookie, p, n);
             ctx->cookie[n] = '\0';
         }
+        const char *t = strstr(evt->header_value, "TIMEOUT=");
+        if (t) ctx->timeout_s = atoi(t + 8);
     }
     return ESP_OK;
 }
@@ -130,8 +134,9 @@ static bool handshake(const char *host, const char *user, const char *pass,
 
 // Sends one JSON request. On success returns the parsed reply (caller frees).
 static cJSON *request(const char *host, klap_session_t *s, const char *cookie,
-                      const char *json, tapo_result_t *out)
+                      const char *json, tapo_result_t *out, int *http_status)
 {
+    *http_status = 0;
     const size_t len = strlen(json);
     const size_t enc_cap = klap_encrypted_len(len);
     uint8_t *enc = malloc(enc_cap);
@@ -150,8 +155,9 @@ static cJSON *request(const char *host, klap_session_t *s, const char *cookie,
     char url[96];
     snprintf(url, sizeof(url), "http://%s/app/request?seq=%ld", host, (long)s->seq);
     int n = 0, status = 0;
-    if (post(url, cookie, enc, (int)enc_len, reply, TAPO_REPLY_MAX, &n, &status, NULL) != ESP_OK ||
-        status != 200) {
+    const esp_err_t perr = post(url, cookie, enc, (int)enc_len, reply, TAPO_REPLY_MAX, &n, &status, NULL);
+    *http_status = status;
+    if (perr != ESP_OK || status != 200) {
         snprintf(out->msg, sizeof(out->msg), "request failed (HTTP %d)", status);
         goto done;
     }
@@ -178,39 +184,107 @@ done:
     return root;
 }
 
+// fork.6: the KLAP session is kept between calls instead of a fresh
+// handshake on every press. The owner saw intermittent "request failed
+// (HTTP 403)" on Fan on/off (10-12-2026): the plug answers 403 when it no
+// longer recognises the session, and a handshake per press makes that more
+// likely. As python-kasa does: reuse the session until its TIMEOUT, and on a
+// 403 redo the handshake once and retry that one request. Calls must come
+// from one task at a time (today only the web server task calls this); add a
+// lock before calling it from anywhere else (planned printer automation).
+static struct {
+    bool valid;
+    klap_session_t s;
+    char cookie[96];
+    int64_t expires_us;
+    char host[sizeof(((settings_t *)0)->tapo_host)];
+    char user[sizeof(((settings_t *)0)->tapo_user)];
+    char pass[sizeof(((settings_t *)0)->tapo_pass)];
+} s_sess;
+
+static bool session_matches(const settings_t *c)
+{
+    return s_sess.valid && esp_timer_get_time() < s_sess.expires_us &&
+           strcmp(s_sess.host, c->tapo_host) == 0 && strcmp(s_sess.user, c->tapo_user) == 0 &&
+           strcmp(s_sess.pass, c->tapo_pass) == 0;
+}
+
+static bool session_open(const settings_t *c, tapo_result_t *out)
+{
+    hdr_ctx_t ctx = {0};
+    s_sess.valid = false;
+    if (!handshake(c->tapo_host, c->tapo_user, c->tapo_pass, &s_sess.s, &ctx, out)) return false;
+    strlcpy(s_sess.cookie, ctx.cookie, sizeof(s_sess.cookie));
+    strlcpy(s_sess.host, c->tapo_host, sizeof(s_sess.host));
+    strlcpy(s_sess.user, c->tapo_user, sizeof(s_sess.user));
+    strlcpy(s_sess.pass, c->tapo_pass, sizeof(s_sess.pass));
+    // Plugs send TIMEOUT=86400. Renew a minute early; if the header is
+    // missing or odd, assume 10 minutes.
+    int t = ctx.timeout_s;
+    if (t < 120 || t > 86400) t = 600;
+    s_sess.expires_us = esp_timer_get_time() + (int64_t)(t - 60) * 1000000;
+    s_sess.valid = true;
+    return true;
+}
+
+// One request on the kept session; on 401/403 (session dropped by the plug)
+// one fresh handshake and one retry. Returns the parsed reply or NULL.
+static cJSON *request_retry(const settings_t *c, const char *json, tapo_result_t *out)
+{
+    if (!session_matches(c) && !session_open(c, out)) return NULL;
+    int status = 0;
+    cJSON *r = request(c->tapo_host, &s_sess.s, s_sess.cookie, json, out, &status);
+    if (r) return r;
+    s_sess.valid = false; // whatever went wrong, start the next call afresh
+    if (status != 401 && status != 403) return NULL;
+    ESP_LOGI(TAG, "plug dropped the session (HTTP %d): new handshake", status);
+    if (!session_open(c, out)) return NULL;
+    r = request(c->tapo_host, &s_sess.s, s_sess.cookie, json, out, &status);
+    if (!r) s_sess.valid = false;
+    return r;
+}
+
 void tapo_run(tapo_action_t action, tapo_result_t *out)
 {
     memset(out, 0, sizeof(*out));
     const settings_t *c = settings_get();
     if (!c->tapo_host[0]) {
+        s_sess.valid = false;
         snprintf(out->msg, sizeof(out->msg), "no plug configured (set its IP address and save)");
         return;
     }
 
-    klap_session_t s;
-    hdr_ctx_t ctx = {0};
-    if (!handshake(c->tapo_host, c->tapo_user, c->tapo_pass, &s, &ctx, out)) {
-        ESP_LOGW(TAG, "%s", out->msg);
-        return;
-    }
-
+    bool switched = false;
     if (action == TAPO_ON || action == TAPO_OFF) {
-        cJSON *r = request(c->tapo_host, &s, ctx.cookie,
-                           action == TAPO_ON
-                               ? "{\"method\":\"set_device_info\",\"params\":{\"device_on\":true}}"
-                               : "{\"method\":\"set_device_info\",\"params\":{\"device_on\":false}}",
-                           out);
+        cJSON *r = request_retry(c,
+                                 action == TAPO_ON
+                                     ? "{\"method\":\"set_device_info\",\"params\":{\"device_on\":true}}"
+                                     : "{\"method\":\"set_device_info\",\"params\":{\"device_on\":false}}",
+                                 out);
         if (!r) {
             ESP_LOGW(TAG, "%s", out->msg);
             return;
         }
         cJSON_Delete(r);
+        switched = true;
     }
 
     // Read the state back, so the panel shows what the plug reports rather
     // than what was asked for.
-    cJSON *r = request(c->tapo_host, &s, ctx.cookie, "{\"method\":\"get_device_info\"}", out);
+    cJSON *r = request_retry(c, "{\"method\":\"get_device_info\"}", out);
     if (!r) {
+        if (switched) {
+            // The switch command was accepted; only the read-back failed.
+            // Say so instead of reporting a plain error (owner saw the plug
+            // switch while the panel said "HTTP 403").
+            char why[sizeof(out->msg)];
+            strlcpy(why, out->msg, sizeof(why));
+            out->ok = true;
+            out->on = (action == TAPO_ON);
+            out->unconfirmed = true;
+            snprintf(out->msg, sizeof(out->msg), "switched %s, not confirmed (%.80s)",
+                     out->on ? "ON" : "OFF", why);
+        }
         ESP_LOGW(TAG, "%s", out->msg);
         return;
     }

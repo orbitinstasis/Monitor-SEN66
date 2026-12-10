@@ -38,3 +38,10 @@
 #define ALARM_VOC_RISE_MIN_DEFAULT  10
 #define ALARM_VOC_RISE_MAX          400
 #define ALARM_VOC_RISE_MIN_MAX      10
+
+// fork.6: after the alarm is silenced (touch or web), every alert stays quiet
+// for this many minutes. One smoke event trips several rules in a row (VOC
+// jump, VOC, CO2, PM2.5), and each used to start a new ring. 0 = off. The
+// all-clear tone still plays during this quiet period (not during a snooze).
+#define ALARM_QUIET_DEFAULT_MIN 15
+#define ALARM_QUIET_MAX_MIN     240

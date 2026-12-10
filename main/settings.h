@@ -80,7 +80,18 @@ typedef struct {
     char tapo_host[40];  // IP address (or hostname); empty = not configured
     char tapo_user[64];  // TP-Link account email, case-sensitive
     char tapo_pass[64];
+
+    // fork.6
+    uint8_t brightness_min;   // the normal-brightness slider never goes below
+                              // this (a brightness of 1 looks like a dead
+                              // screen); the dimmed brightness is not limited
+    uint16_t alarm_quiet_min; // quiet period after a silence (alarm_config.h)
+    bool show_units;          // units next to the readings on the screen
 } settings_t;
+
+// Lowest value accepted for brightness_min, and its default.
+#define SETTINGS_BRIGHTNESS_MIN_DEFAULT 10
+#define SETTINGS_BRIGHTNESS_MIN_MAX     128
 
 // Loads from NVS; if nothing is saved, the defaults are kept.
 esp_err_t settings_load(void);
@@ -97,6 +108,9 @@ void settings_defaults(settings_t *s);
 // Clamps every alarm field to its valid range (rules via alarm_rule_sanitize,
 // timings via alarm_config.h). Called after loading and before saving.
 void settings_sanitize_alarms(settings_t *s);
+// fork.6: everything else that needs clamping (brightness floor). Called
+// wherever settings_sanitize_alarms() is.
+void settings_sanitize_display(settings_t *s);
 
 static inline bool settings_page_visible(const settings_t *s, int page)
 {

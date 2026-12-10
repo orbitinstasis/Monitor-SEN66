@@ -169,8 +169,15 @@ static lv_obj_t *value_unit_create(lv_obj_t *parent, const lv_font_t *font,
     lv_obj_set_style_pad_column(row, 3, 0);
     lv_obj_align(row, LV_ALIGN_CENTER, dx, dy);
     lv_obj_t *num = make_label(row, font, 0xffffff);
-    lv_obj_t *u = make_label(row, &ui_font_14, 0x94a3b8);
+    // A lone capital "C" at 14 px next to 22 px digits reads as a lowercase
+    // "c" (owner, 10-12-2026): temperature's unit gets 16 px. The fonts have
+    // no degree sign.
+    const bool is_temp = unit && strcmp(unit, "C") == 0;
+    lv_obj_t *u = make_label(row, is_temp ? &ui_font_16 : &ui_font_14, 0x94a3b8);
     lv_label_set_text(u, unit);
+    // Units toggle (web setting, fork.6). Hidden children take no space in a
+    // flex row, so the number stays centred on its own.
+    if (!s_cfg.show_units) lv_obj_add_flag(u, LV_OBJ_FLAG_HIDDEN);
     // the 14 px line sits a hair low against the bigger font's descender
     lv_obj_set_style_pad_bottom(u, 1, 0);
     if (row_out) *row_out = row;
@@ -217,6 +224,7 @@ static void gauge_create(gauge_t *g, lv_obj_t *parent, int size, int thickness,
     lv_obj_align(g->value, LV_ALIGN_CENTER, 0, -10);
     g->unit = make_label(parent, font_small, 0x94a3b8);
     lv_obj_align_to(g->unit, g->value, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
+    if (!s_cfg.show_units) lv_obj_add_flag(g->unit, LV_OBJ_FLAG_HIDDEN); // fork.6
     g->caption = make_label(parent, font_small, 0x64748b);
     lv_obj_align(g->caption, LV_ALIGN_CENTER, 0, -size / 2 + thickness + 22);
 }
@@ -519,10 +527,12 @@ static void build_idle(lv_obj_t *scr)
 
     // The IP, at the very bottom: this is the view you look at when you want
     // data, and without it you have to go to the router to find the web panel.
-    // Above the battery indicator (+148), which lives in the chrome.
+    // fork.6: at +126 it overlapped the bottom row's values (centred at +112,
+    // ~25 px tall), so it sat on the VOC reading (owner's photo). +140 clears
+    // them; the battery indicator moved down to +162 to make room.
     s_idle_ip = make_label(s_idle_panel, &ui_font_14, 0x475569);
     lv_obj_set_style_text_align(s_idle_ip, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_idle_ip, LV_ALIGN_CENTER, 0, 126);
+    lv_obj_align(s_idle_ip, LV_ALIGN_CENTER, 0, 140);
 
     static const air_metric_t orden[9] = {
         AIR_CO2,  AIR_TEMP, AIR_HUM,
@@ -574,11 +584,15 @@ static void build_chrome(lv_obj_t *scr)
 
     // The battery goes at the bottom, in the gap the ring leaves free: there
     // it does not get in the way of any page and can be seen at a glance.
+    // fork.6: +148 -> +162. At +148 it sat on the charts' band (+55..+145)
+    // and under the idle view's IP; the owner asked for it a little lower.
     s_status_bat = make_label(scr, &ui_font_16, 0x94a3b8);
-    lv_obj_align(s_status_bat, LV_ALIGN_CENTER, 0, 148);
+    lv_obj_align(s_status_bat, LV_ALIGN_CENTER, 0, 162);
 
+    // ...and the status message moved down with it (-52 -> -40 from the
+    // bottom, i.e. about +177..+193), still above the page dots (+201).
     s_status_msg = make_label(scr, &ui_font_14, 0xfacc15);
-    lv_obj_align(s_status_msg, LV_ALIGN_BOTTOM_MID, 0, -52);
+    lv_obj_align(s_status_msg, LV_ALIGN_BOTTOM_MID, 0, -40);
 
     for (int i = 0; i < UI_PAGE_COUNT; i++) {
         s_dots[i] = lv_obj_create(scr);
@@ -804,10 +818,10 @@ void ui_update(const air_sample_t *s)
             break;
         case PAGE_CLIMATE: {
             fmt_value(buf2, sizeof(buf2), AIR_TEMP, s->v[AIR_TEMP]);
-            snprintf(buf, sizeof(buf), "%s C", buf2);
+            snprintf(buf, sizeof(buf), s_cfg.show_units ? "%s C" : "%s", buf2);
             label_text(s_cl_temp, buf);
             fmt_value(buf2, sizeof(buf2), AIR_HUM, s->v[AIR_HUM]);
-            snprintf(buf, sizeof(buf), "%s %%", buf2);
+            snprintf(buf, sizeof(buf), s_cfg.show_units ? "%s %%" : "%s", buf2);
             label_text(s_cl_hum, buf);
             if (charts) {
                 chart_refresh_axis(s_cl_chart, s_cl_ser, AIR_TEMP, LV_CHART_AXIS_PRIMARY_Y);
@@ -919,13 +933,15 @@ void ui_wake(void)
 // clickable, so the touch that silences the alarm still reaches the screen.
 static lv_obj_t *s_alarm_banner;
 
-void ui_set_alarm(bool ringing)
+void ui_set_alarm(bool ringing, const char *reason)
 {
     static int8_t last = -1;
+    static char last_reason[64];
     if (!s_alarm_banner) {
         s_alarm_banner = lv_label_create(lv_layer_top());
         lv_obj_set_style_text_font(s_alarm_banner, &ui_font_22, 0);
         lv_obj_set_style_text_color(s_alarm_banner, col(0xffffff), 0);
+        lv_obj_set_style_text_align(s_alarm_banner, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_bg_color(s_alarm_banner, col(0xdc2626), 0);
         lv_obj_set_style_bg_opa(s_alarm_banner, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(s_alarm_banner, 12, 0);
@@ -938,10 +954,24 @@ void ui_set_alarm(bool ringing)
         // Above the big number, below the clock and network status (-146/-124).
         lv_obj_align(s_alarm_banner, LV_ALIGN_CENTER, 0, -80);
     }
-    if ((int8_t)ringing == last) return;
+    if (!reason) reason = "";
+    // Redraw only when something changed: the ringing state or (fork.6) the
+    // reason text, which can arrive a tick after the ring starts.
+    if ((int8_t)ringing == last && strcmp(reason, last_reason) == 0) return;
     last = (int8_t)ringing;
+    strncpy(last_reason, reason, sizeof(last_reason) - 1);
+    last_reason[sizeof(last_reason) - 1] = '\0';
     if (ringing) {
-        lv_label_set_text(s_alarm_banner, T(STR_ALARM_TAP));
+        if (reason[0]) {
+            // Two lines: what set it off, then how to stop it. ~270 px wide
+            // at most ("PM2.5 high: 123 ug/m3 +2"), inside the ~437 px the
+            // glass leaves at this height.
+            char text[96];
+            snprintf(text, sizeof(text), "%s\n%s", reason, T(STR_TAP_SILENCE));
+            lv_label_set_text(s_alarm_banner, text);
+        } else {
+            lv_label_set_text(s_alarm_banner, T(STR_ALARM_TAP));
+        }
         lv_obj_align(s_alarm_banner, LV_ALIGN_CENTER, 0, -80); // re-centre for the text width
         lv_obj_remove_flag(s_alarm_banner, LV_OBJ_FLAG_HIDDEN);
     } else {

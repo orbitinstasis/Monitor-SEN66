@@ -43,3 +43,10 @@ void webcfg_set_fan_clean(webcfg_fanclean_fn fn);
 // on-screen charts do, so at worst one minute's slot is momentarily torn.
 typedef const air_history_t *(*webcfg_history_fn)(void);
 void webcfg_set_history(webcfg_history_fn fn);
+
+// fork.6 diagnostics for /api/state: what set off the alarm in progress
+// ("" if none) and the SEN66 raw VOC/NOx ticks (returns false if neither is
+// known yet; 0xFFFF = unknown).
+typedef void (*webcfg_reason_fn)(char *out, size_t len);
+typedef bool (*webcfg_gas_raw_fn)(uint16_t *voc, uint16_t *nox);
+void webcfg_set_diag(webcfg_reason_fn reason, webcfg_gas_raw_fn gas_raw);

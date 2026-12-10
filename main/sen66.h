@@ -60,6 +60,8 @@ esp_err_t sen66_stop(void);
 // ESP_OK if there was new data, ESP_ERR_NOT_FINISHED if the sensor does not
 // have it ready yet (one arrives per second).
 esp_err_t sen66_read(air_sample_t *out);
+// fork.6 diagnostic: raw VOC and NOx ticks (0xFFFF = unknown). See sen66.c.
+esp_err_t sen66_read_gas_raw(uint16_t *voc, uint16_t *nox);
 
 esp_err_t sen66_serial(char *buf, size_t len);
 esp_err_t sen66_product_name(char *buf, size_t len);

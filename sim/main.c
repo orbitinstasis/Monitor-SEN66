@@ -7,6 +7,9 @@
 //   ./sen66_sim --scenario bad         bad air instead of normal
 //   ./sen66_sim --offset 700           moves the virtual clock forward (cycle phase)
 //   ./sen66_sim --shots dir 5          dumps 5 BMP captures into dir and exits
+//   BANNER="CO2 high: 1250 ppm" ./sen66_sim ...   shows the alarm banner (fork.6);
+//                                      with --shots it also saves top_N.bmp, the
+//                                      top layer (banner) with alpha, to overlay
 //
 // With --shots keep warp at 1: page rotation follows the virtual clock, so at
 // high warp the pages change faster than the shutter.
@@ -107,6 +110,16 @@ static void take_shot(const char *dir, int idx)
     snprintf(path, sizeof(path), "%s/sen66_%d.bmp", dir, idx);
     save_bmp(path, snap);
     lv_draw_buf_destroy(snap);
+    // lv_snapshot of the screen does not include the top layer, where the
+    // alarm banner lives: save it separately (ARGB) when the banner is on.
+    if (getenv("BANNER")) {
+        lv_draw_buf_t *top = lv_snapshot_take(lv_layer_top(), LV_COLOR_FORMAT_ARGB8888);
+        if (top) {
+            snprintf(path, sizeof(path), "%s/top_%d.bmp", dir, idx);
+            save_bmp(path, top);
+            lv_draw_buf_destroy(top);
+        }
+    }
 }
 
 int main(int argc, char **argv)
@@ -167,9 +180,11 @@ int main(int argc, char **argv)
         .brightness = 200,
         .night_brightness = 20,
         .screen_timeout_s = (shots_dir && page < 0) ? 6 : 20, // idle only if no page is requested
+        .show_units = true, // fork.6 setting (default on)
     };
     ui_init(&s_hist, &cfg, NULL);
     if (page >= 0) ui_goto_page(page);
+    if (getenv("BANNER")) ui_set_alarm(true, getenv("BANNER"));
 
     // In capture mode the page changes every 3 s: we shoot 1.5 s after each
     // change, with the tileview animation already finished.

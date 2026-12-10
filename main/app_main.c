@@ -226,6 +226,50 @@ static void fan_clean_check(void)
     }
 }
 
+// fork.6: what set off the alarm, for the screen banner and the web panel
+// ("CO2 high: 1250 ppm", "VOC jump: 312"). Protected by s_lock. Empty for
+// the test alarm. Raw VOC/NOx ticks for the NOx diagnostic, read every few
+// seconds by sensor_task (0xFFFF = unknown).
+static char s_alarm_reason[48];
+static volatile uint16_t s_raw_voc = 0xFFFF, s_raw_nox = 0xFFFF;
+
+// `m` = the metric that triggered (or AIR_VOC with rise=true for the jump
+// alert), `v` its current value, `others` = how many OTHER threshold rules
+// are active at the same time.
+static void alarm_set_reason(air_metric_t m, float v, bool rise, int others)
+{
+    char buf[sizeof(s_alarm_reason)];
+    if (rise) {
+        snprintf(buf, sizeof(buf), "%s: %.0f", T(STR_ALARM_JUMP), v);
+    } else {
+        char what[24];
+        snprintf(what, sizeof(what), T(STR_ALARM_HIGH), i18n_metric(m));
+        snprintf(buf, sizeof(buf), "%s: %.*f %s", what, air_metric_decimals(m), v,
+                 air_metric_unit_ui(m));
+    }
+    if (others > 0) {
+        const size_t l = strlen(buf);
+        snprintf(buf + l, sizeof(buf) - l, " +%d", others);
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    strlcpy(s_alarm_reason, buf, sizeof(s_alarm_reason));
+    xSemaphoreGive(s_lock);
+}
+
+static void alarm_reason_get(char *out, size_t len)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    strlcpy(out, s_alarm_reason, len);
+    xSemaphoreGive(s_lock);
+}
+
+static bool gas_raw_get(uint16_t *voc, uint16_t *nox)
+{
+    *voc = s_raw_voc;
+    *nox = s_raw_nox;
+    return *voc != 0xFFFF || *nox != 0xFFFF;
+}
+
 // Sound alerts: one threshold rule per metric (settings alarm_rule[], set in
 // the web panel) plus the VOC jump detector. The decision logic lives in
 // alarm.c (pure, tested on a PC); this only feeds it readings and drives the
@@ -252,6 +296,11 @@ static void alarm_check(const air_sample_t *s)
 
     const uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000);
     bool alert = false, clear = false, any_active = false;
+    int n_active = 0;
+    // fork.6: the last trigger of this sample names the alarm on the banner.
+    air_metric_t trig_m = AIR_CO2;
+    float trig_v = NAN;
+    bool trig_rise = false;
 
     for (int i = 0; i < AIR_METRIC_COUNT; i++) {
         const air_metric_t m = (air_metric_t)i;
@@ -263,9 +312,14 @@ static void alarm_check(const air_sample_t *s)
         const alarm_rule_t *r = &cfg->alarm_rule[m];
         const alarm_event_t e = alarm_hyst_update(&hyst[m], r->enabled, v, r->on, r->off);
         alarm_log(m, e, v);
-        alert |= (e == ALARM_EV_TRIGGER);
+        if (e == ALARM_EV_TRIGGER) {
+            alert = true;
+            trig_m = m;
+            trig_v = v;
+        }
         clear |= (e == ALARM_EV_CLEAR);
         any_active |= hyst[m].active;
+        n_active += hyst[m].active ? 1 : 0;
     }
 
     // The rise alert beeps and re-arms quietly: when the jump settles the
@@ -278,16 +332,28 @@ static void alarm_check(const air_sample_t *s)
         ESP_LOGW(TAG, "VOC jumped %u points in %u min (now %.0f): alert",
                  cfg->alarm_voc_rise, cfg->alarm_voc_rise_min, voc_v);
         alert = true;
+        trig_m = AIR_VOC;
+        trig_v = voc_v;
+        trig_rise = true;
     } else if (e == ALARM_EV_CLEAR) {
         ESP_LOGI(TAG, "VOC rise settled (now %.0f): re-armed", voc_v);
     }
 
     if (alert) {
         const uint32_t snoozed = sound_snooze_left_s();
+        const uint32_t quiet = sound_quiet_left_s();
         if (snoozed) ESP_LOGI(TAG, "alarm snoozed (%u s left): not ringing", (unsigned)snoozed);
+        else if (quiet) ESP_LOGI(TAG, "quiet after silencing (%u s left): not ringing", (unsigned)quiet);
         else sound_ring_start();
+        // Set AFTER starting the ring: the UI clears the reason whenever it
+        // sees nothing ringing, so setting it first could lose it. "Others" =
+        // active threshold rules besides the one that just fired (a jump
+        // alert is not a threshold rule, so it does not count itself).
+        alarm_set_reason(trig_m, trig_v, trig_rise, n_active - (trig_rise ? 0 : 1));
     } else if (clear && !any_active) {
         if (sound_ringing()) sound_ring_stop();
+        // The all-clear plays during the quiet period after a silence (it is
+        // short and it is good news), but not during a snooze.
         if (!sound_snooze_left_s()) sound_play(SOUND_CLEAR);
     }
 }
@@ -525,6 +591,18 @@ static void sensor_task(void *arg)
             if (err == ESP_OK) {
                 s_last_read_us = esp_timer_get_time();
                 s_had_reading = true;
+                // fork.6 NOx diagnostic: raw gas ticks every 5 s (one extra
+                // 20 ms I2C read; cheap, and only right after a good read so
+                // the sensor is known to be measuring).
+                static int64_t next_raw_us;
+                if (s_last_read_us >= next_raw_us) {
+                    next_raw_us = s_last_read_us + 5 * 1000000;
+                    uint16_t rv, rn;
+                    if (sen66_read_gas_raw(&rv, &rn) == ESP_OK) {
+                        s_raw_voc = rv;
+                        s_raw_nox = rn;
+                    }
+                }
                 alarm_check(&fresh);
                 xSemaphoreTake(s_lock, portMAX_DELAY);
                 s_sample = fresh;
@@ -649,13 +727,25 @@ static void ui_timer_cb(lv_timer_t *t)
             ui_wake();                     // light the screen so the banner is seen
             ring_seen_ms = lv_tick_get() | 1;
         } else if (lv_display_get_inactive_time(NULL) + 300 < lv_tick_elaps(ring_seen_ms)) {
-            ESP_LOGI(TAG, "alarm silenced by touch");
-            sound_ring_stop();
+            ESP_LOGI(TAG, "alarm silenced by touch (quiet for %u min)",
+                     settings_get()->alarm_quiet_min);
+            sound_silence(settings_get()->alarm_quiet_min);
         }
     } else {
         ring_seen_ms = 0;
     }
-    ui_set_alarm(sound_ringing());
+    // The reason belongs to the ring in progress: once nothing rings it is
+    // cleared, so a later test alarm shows the plain "ALARM" text.
+    char reason[sizeof(s_alarm_reason)];
+    if (sound_ringing()) {
+        alarm_reason_get(reason, sizeof(reason));
+    } else {
+        reason[0] = '\0';
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_alarm_reason[0] = '\0';
+        xSemaphoreGive(s_lock);
+    }
+    ui_set_alarm(sound_ringing(), reason);
 
     ui_tick_1s();
 }
@@ -739,6 +829,7 @@ void app_main(void)
         .page_dwell_s = cfg->page_dwell_s,
         .pages_mask = pages_mask,
         .show_idle_noise = FEATURE_MICROPHONE,
+        .show_units = cfg->show_units,
         .chart_span_min = cfg->chart_span_min,
         .brightness = cfg->brightness,
         .night_brightness = cfg->night_brightness,
@@ -756,6 +847,7 @@ void app_main(void)
     webcfg_set_fan(fan_request);
     webcfg_set_fan_clean(fanclean_request);
     webcfg_set_history(get_history_for_web);
+    webcfg_set_diag(alarm_reason_get, gas_raw_get);
     ha_mqtt_start();
 
     if (pmu_available()) {

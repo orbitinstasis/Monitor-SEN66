@@ -44,6 +44,13 @@ bool sound_ringing(void);
 void sound_snooze(uint32_t minutes);
 uint32_t sound_snooze_left_s(void);
 
+// fork.6: silence the ring AND keep every new ring quiet for `quiet_min`
+// minutes (0 = just silence, the old behaviour). Unlike a snooze, the caller
+// may still play the all-clear tone during the quiet period. Cancelling a
+// snooze (sound_snooze(0)) also ends a quiet period. RAM only.
+void sound_silence(uint32_t quiet_min);
+uint32_t sound_quiet_left_s(void);
+
 // RECEIVE channel of the same I2S port. The microphones share clocks with the
 // speaker, so their channel is created here and consumed by mic.c. NULL if
 // sound_init() never got to create it.

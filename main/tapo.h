@@ -2,7 +2,8 @@
 // local network with the KLAP protocol (see tapo_klap.h). Controlled from the
 // web panel only: nothing switches the plug automatically.
 //
-// Blocking: one call does the handshake and one or two requests, a few
+// Blocking: one call does one or two requests (plus a handshake when the
+// kept session is missing, expired or dropped by the plug), a few
 // hundred ms on a healthy network and at most a few timeouts (4 s each) when
 // the plug does not answer. Call it from the web server task, not the UI.
 #pragma once
@@ -18,6 +19,7 @@ typedef enum {
 typedef struct {
     bool ok;        // the plug answered and the action succeeded
     bool on;        // plug state after the action (valid when ok)
+    bool unconfirmed; // fork.6: switch accepted but the read-back failed
     char msg[128];  // human-readable result or error, ASCII
 } tapo_result_t;
 

@@ -119,6 +119,7 @@ static void play_tone(const tone_t *t)
 static volatile int64_t s_ring_until_us;   // esp_timer time when the ring ends; 0 = stop
 static volatile bool s_ring_active;        // sound_task is (or is about to be) ringing
 static volatile int64_t s_snooze_until_us; // no ringing before this time
+static volatile int64_t s_quiet_until_us;  // fork.6: quiet after a silence
 // Ring pattern, set from the settings by sound_ring_config(). Read by
 // sound_task at the start of each beep, so a change applies on the next one.
 static volatile uint16_t s_ring_on_ms = ALARM_BEEP_ON_MS;
@@ -295,7 +296,7 @@ void sound_ring_start(void)
 {
     if (!s_ready) return;
     const int64_t now = esp_timer_get_time();
-    if (now < s_snooze_until_us) return;
+    if (now < s_snooze_until_us || now < s_quiet_until_us) return;
     s_ring_until_us = now + (int64_t)s_ring_max_s * 1000000;
     if (!s_ring_active) {
         s_ring_active = true;
@@ -327,6 +328,20 @@ void sound_snooze(uint32_t minutes)
     if (minutes > ALARM_SNOOZE_MAX_MIN) minutes = ALARM_SNOOZE_MAX_MIN;
     s_snooze_until_us = minutes ? esp_timer_get_time() + (int64_t)minutes * 60 * 1000000 : 0;
     if (minutes) sound_ring_stop();
+    else s_quiet_until_us = 0; // "Cancel snooze" ends a quiet period too
+}
+
+void sound_silence(uint32_t quiet_min)
+{
+    if (quiet_min > ALARM_QUIET_MAX_MIN) quiet_min = ALARM_QUIET_MAX_MIN;
+    sound_ring_stop();
+    s_quiet_until_us = quiet_min ? esp_timer_get_time() + (int64_t)quiet_min * 60 * 1000000 : 0;
+}
+
+uint32_t sound_quiet_left_s(void)
+{
+    const int64_t left = s_quiet_until_us - esp_timer_get_time();
+    return left > 0 ? (uint32_t)(left / 1000000) : 0;
 }
 
 uint32_t sound_snooze_left_s(void)

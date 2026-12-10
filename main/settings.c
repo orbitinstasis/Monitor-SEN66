@@ -67,6 +67,9 @@ void settings_defaults(settings_t *s)
     s->alarm_beep_hz = ALARM_BEEP_HZ;
     s->alarm_ring_s = ALARM_RING_MAX_S;
     s->alarm_snooze_min = ALARM_SNOOZE_DEFAULT_MIN;
+    s->brightness_min = SETTINGS_BRIGHTNESS_MIN_DEFAULT;
+    s->alarm_quiet_min = ALARM_QUIET_DEFAULT_MIN;
+    s->show_units = true;
 }
 
 static uint16_t clamp_u16(uint16_t v, uint16_t lo, uint16_t hi)
@@ -86,6 +89,14 @@ void settings_sanitize_alarms(settings_t *s)
     s->alarm_beep_hz = clamp_u16(s->alarm_beep_hz, ALARM_BEEP_HZ_MIN, ALARM_BEEP_HZ_MAX);
     s->alarm_ring_s = clamp_u16(s->alarm_ring_s, ALARM_RING_S_MIN, ALARM_RING_S_MAX);
     s->alarm_snooze_min = clamp_u16(s->alarm_snooze_min, 1, ALARM_SNOOZE_MAX_MIN);
+    s->alarm_quiet_min = clamp_u16(s->alarm_quiet_min, 0, ALARM_QUIET_MAX_MIN);
+}
+
+void settings_sanitize_display(settings_t *s)
+{
+    if (s->brightness_min > SETTINGS_BRIGHTNESS_MIN_MAX) s->brightness_min = SETTINGS_BRIGHTNESS_MIN_MAX;
+    if (s->brightness < s->brightness_min) s->brightness = s->brightness_min;
+    if (s->brightness < 1) s->brightness = 1; // brightness_min may be 0
 }
 
 esp_err_t settings_load(void)
@@ -135,6 +146,7 @@ esp_err_t settings_load(void)
                      tmp.alarm_co2_ppm, tmp.alarm_clear_ppm);
         }
         settings_sanitize_alarms(&tmp);
+        settings_sanitize_display(&tmp);
         s_cfg = tmp;
         ESP_LOGI(TAG, "settings loaded (wifi='%s', mqtt='%s')",
                  s_cfg.wifi_ssid, s_cfg.mqtt_uri);
@@ -148,6 +160,7 @@ esp_err_t settings_load(void)
 esp_err_t settings_save(void)
 {
     settings_sanitize_alarms(&s_cfg);
+    settings_sanitize_display(&s_cfg);
     // Keep the legacy CO2 fields in step with the CO2 rule, so going back to
     // upstream firmware keeps the CO2 alarm as configured here.
     s_cfg.alarm_enabled = s_cfg.alarm_rule[AIR_CO2].enabled;

@@ -5,8 +5,11 @@
 #include <string.h>
 #include "settings.h"
 #include "tapo.h"
+#include <time.h>
+#include "esp_timer.h"
 static settings_t CFG;
 settings_t *settings_get(void){return &CFG;}
+int64_t esp_timer_get_time(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (int64_t)t.tv_sec*1000000+t.tv_nsec/1000;}
 int main(int argc,char**argv){
   const char *host=argv[1], *user=argv[2], *pass=argv[3], *expect=argv[4];
   snprintf(CFG.tapo_host,sizeof CFG.tapo_host,"%s",host);

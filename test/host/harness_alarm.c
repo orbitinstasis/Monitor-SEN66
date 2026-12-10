@@ -9,10 +9,14 @@
 typedef enum { SOUND_ALERT, SOUND_CLEAR, SOUND_TEST, SOUND_RING } sound_effect_t;
 static const char *TAG="app";
 static int64_t NOW; int64_t esp_timer_get_time(void){return NOW;}
-static int rings, stops, clears; static bool ringing; static uint32_t snooze;
+static int rings, stops, clears; static bool ringing; static uint32_t snooze, quiet;
 bool sound_available(void){return true;}
-void sound_ring_start(void){rings++;ringing=true;} void sound_ring_stop(void){stops++;ringing=false;}
+void sound_ring_start(void){if(quiet||snooze)return; rings++;ringing=true;} void sound_ring_stop(void){stops++;ringing=false;}
 bool sound_ringing(void){return ringing;} uint32_t sound_snooze_left_s(void){return snooze;}
+uint32_t sound_quiet_left_s(void){return quiet;}
+// fork.6: the real ring is blocked by sound.c during a quiet period; model it.
+static air_metric_t why_m; static float why_v; static bool why_rise; static int why_others, why_calls;
+static void alarm_set_reason(air_metric_t m,float v,bool rise,int others){why_m=m;why_v=v;why_rise=rise;why_others=others;why_calls++;}
 void sound_play(sound_effect_t f){if(f==SOUND_CLEAR)clears++;}
 static settings_t CFG;
 #define settings_get() (&CFG)
@@ -24,7 +28,9 @@ int main(void){
   settings_defaults(&CFG); air_sample_t s=base();
   for(int i=0;i<30;i++) step(&s); assert(rings==0);
   s.v[AIR_CO2]=1250; step(&s); assert(rings==1);              // CO2 alert
+  assert(why_m==AIR_CO2 && why_v==1250 && !why_rise && why_others==0); // fork.6 reason
   s.v[AIR_PM25]=40; step(&s); assert(rings==2);               // PM2.5 alert while CO2 active
+  assert(why_m==AIR_PM25 && why_others==1);                     // "+1": CO2 still active
   s.v[AIR_CO2]=900; step(&s); assert(clears==0);              // CO2 clears, PM still active: no all-clear
   s.v[AIR_PM25]=20; step(&s); assert(clears==1 && stops==1);  // all clear
   s.v[AIR_NOX]=400; step(&s); assert(rings==2);               // NOx disabled by default
@@ -47,4 +53,15 @@ int main(void){
   for(int t=0;t<600;t++){s.v[AIR_VOC]=100; step(&s);}
   for(int t=0;t<240;t++){s.v[AIR_VOC]=100+t*0.5f; step(&s);} 
   printf("rings after jump: %d (was %d)\n",rings,r0); assert(rings==r0+1);
+  assert(why_rise && why_m==AIR_VOC);                           // jump named as such
+  // fork.6 quiet period after a silence: new triggers do not ring, but the
+  // all-clear tone still plays (unlike a snooze).
+  for(int t=0;t<900;t++){s.v[AIR_VOC]=100; step(&s);}          // let the jump settle
+  CFG.alarm_voc_rise_enabled=false; ringing=false;
+  quiet=900; int r1=rings, c1=clears, w1=why_calls;
+  s.v[AIR_CO2]=1300; step(&s); assert(rings==r1 && why_calls==w1+1); // logged + named, not rung
+  s.v[AIR_CO2]=600; step(&s); assert(clears==c1+1);            // all-clear during quiet: yes
+  quiet=0; snooze=600; c1=clears;
+  s.v[AIR_CO2]=1300; step(&s); s.v[AIR_CO2]=600; step(&s); assert(clears==c1); // snooze: no tone
+  snooze=0;
   puts("alarm_check OK"); return 0; }

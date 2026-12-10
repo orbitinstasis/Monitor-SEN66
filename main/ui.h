@@ -25,6 +25,7 @@ typedef struct {
     uint8_t night_brightness;
     uint16_t screen_timeout_s; // 0 = never dim
     bool show_idle_noise;      // show the noise value on the idle view (fork)
+    bool show_units;           // units next to the readings (fork.6)
 } ui_config_t;
 
 // `hist` must stay alive as long as the UI exists (it reads it when
@@ -65,6 +66,8 @@ void ui_goto_page(int page);
 
 void ui_wake(void);
 
-// Shows or hides the "ALARM - tap to silence" banner on top of every page
-// (added in this fork). Cheap to call every tick: it only redraws on change.
-void ui_set_alarm(bool ringing);
+// Shows or hides the alarm banner on top of every page (added in this fork).
+// `reason` (fork.6) names what set it off, e.g. "CO2 high: 1250 ppm"; it is
+// shown above "tap to silence". NULL or "" shows the plain "ALARM - tap to
+// silence" (test alarm). Cheap to call every tick: it only redraws on change.
+void ui_set_alarm(bool ringing, const char *reason);

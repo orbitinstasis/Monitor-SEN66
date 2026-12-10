@@ -35,6 +35,10 @@ bool sound_available(void){return true;} void sound_play(sound_effect_t f){(void
 void sound_ring_config(uint16_t a,uint16_t b,uint16_t c,uint16_t d){RC[0]=a;RC[1]=b;RC[2]=c;RC[3]=d;}
 void sound_ring_start(void){} void sound_ring_stop(void){} bool sound_ringing(void){return false;}
 void sound_set_volume(uint8_t v){VOL=v;} void sound_snooze(uint32_t m){(void)m;} uint32_t sound_snooze_left_s(void){return 0;}
+static uint32_t SILENCED=99999; uint32_t sound_quiet_left_s(void){return SILENCED==99999?0:SILENCED*60;}
+void sound_silence(uint32_t q){SILENCED=q;}
+static void reason_fn(char*o,size_t n){snprintf(o,n,"CO2 high: 1250 ppm");}
+static bool raw_fn(uint16_t*v,uint16_t*x){*v=31234;*x=0xFFFF;return true;}
 void ui_idle_debug(uint32_t*a,bool*b,bool*c){*a=0;*b=false;*c=false;}
 const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t*p){(void)p;return NULL;}
 esp_err_t esp_ota_begin(const esp_partition_t*p,size_t s,esp_ota_handle_t*h){(void)p;(void)s;(void)h;return ESP_FAIL;}
@@ -107,6 +111,24 @@ int main(int argc,char**argv){
   get(h_state,NULL); dump("state_bat.json");
   PMU_OK=false; get(h_state,NULL); dump("state_nopmu.json");
   get(h_tapo,"do=on"); dump("tapo.json"); printf("tapo: %s\n",OUT); assert(strstr(OUT,"\"on\":true")&&strstr(OUT,"stub \\\"1\\\""));
+  // fork.6: state carries the alarm reason, quiet time and raw gas ticks
+  webcfg_set_diag(reason_fn,raw_fn); get(h_silence,NULL); assert(SILENCED==c->alarm_quiet_min && strstr(OUT,"quiet for"));
+  get(h_state,NULL); printf("state diag: %s\n",OUT);
+  assert(strstr(OUT,"\"alarm_reason\":\"CO2 high: 1250 ppm\"")&&strstr(OUT,"\"voc_raw\":31234")&&!strstr(OUT,"nox_raw"));
+  assert(strstr(OUT,"\"quiet_s\":")); dump("state_diag.json");
+  // fork.6 settings: defaults, POST, clamping, backup marker
+  settings_defaults(c); assert(c->brightness_min==SETTINGS_BRIGHTNESS_MIN_DEFAULT && c->alarm_quiet_min==ALARM_QUIET_DEFAULT_MIN && c->show_units);
+  post("{\"brightness\":\"3\",\"brightness_min\":\"20\",\"show_units\":0,\"alarm_quiet_min\":\"9999\"}");
+  assert(!OUTERR && c->brightness_min==20 && c->brightness==20 && !c->show_units && c->alarm_quiet_min==ALARM_QUIET_MAX_MIN);
+  post("{\"brightness_min\":\"500\"}"); assert(c->brightness_min==SETTINGS_BRIGHTNESS_MIN_MAX && c->brightness>=c->brightness_min);
+  post("{\"brightness_min\":\"0\",\"brightness\":\"0\"}"); assert(c->brightness_min==0 && c->brightness==1);
+  get(h_backup,NULL); assert(strstr(OUT,"\"backup_of\":\"monitor-sen66\"")&&strstr(OUT,"\"show_units\":0")&&strstr(OUT,"\"alarm_quiet_min\":"));
+  get(h_settings_get,NULL); assert(!OUTERR && strstr(OUT,"\"brightness_min\":0"));
+  // a fork.5 NVS blob (ends at tapo_pass): the new fields take their defaults
+  settings_defaults(c); c->brightness=126; size_t old=offsetof(settings_t,tapo_pass)+sizeof c->tapo_pass;
+  memcpy(BLOB,c,old); BLOBN=old; HAVE_BLOB=1; HAVE_VER=1; VER=1; settings_load(); c=settings_get();
+  assert(c->brightness==126 && c->brightness_min==SETTINGS_BRIGHTNESS_MIN_DEFAULT && c->show_units && c->alarm_quiet_min==ALARM_QUIET_DEFAULT_MIN);
+  puts("fork.6 settings, state and migration OK");
   if(form){ settings_defaults(c); post(form); printf("browser form POST: %zu bytes -> %s (err %d)\n",strlen(form),OUT,OUTERR);
     // whatever came in, what is stored must be valid
     for(int m=0;m<AIR_METRIC_COUNT;m++){ const alarm_limits_t*l=alarm_rule_limits((air_metric_t)m); const alarm_rule_t*r=&c->alarm_rule[m];

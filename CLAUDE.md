@@ -396,6 +396,248 @@ README changelog as the next fork version.
     English, and add sources in the README. Cost: a few KB of page text in
     flash, no RAM.
 
+13. **Own web installer** (owner, 10-12-2026; do once the fork builds and
+    works on the device). A browser flash page for this fork, like upstream's
+    `flash.html` (ESP Web Tools on GitHub Pages, branch `gh-pages`), so the
+    device can be flashed from Chrome/Edge over USB without ESP-IDF. Follow
+    the "Publishing to the web installer (upstream only)" notes further down: merged image from
+    `idf.py merge-bin` (NOT `build/monitor_sen66.bin`, which is app-only and
+    does not boot at offset 0), `firmware/manifest.json` with version and
+    path, bump `APP_VERSION` first, and English text on the page. Upstream
+    has no CI, so publishing is manual unless we add a GitHub Actions
+    workflow (optional, decide with the owner). Fork repo:
+    https://github.com/orbitinstasis/Monitor-SEN66 (public, pushed
+    10-12-2026 with fork.5; verified identical to the delivered files).
+
+**Owner's build machine (10-12-2026):** personal Windows 11 PC. Local clone
+of the fork at `D:\Github_Repos\Monitor-SEN66` (cloned with GitHub Desktop;
+no spaces, not OneDrive). ESP-IDF v5.5.6 via Espressif's classic OFFLINE
+installer (not EIM) at the default `C:\Espressif`; build from its "ESP-IDF 5.5
+PowerShell" shortcut. In WSL the clone is `/mnt/d/Github_Repos/Monitor-SEN66`.
+The install guide docx still shows the example paths `C:\esp\Monitor-SEN66`
+and `/mnt/c/esp/...`: update it to these with the next batch.
+
+**FIRST REAL BUILD: PASSED (10-12-2026).** fork.5 built first time with
+ESP-IDF v5.5.6 on the owner's PC: no errors, 1903/1903 steps, app image
+0x197c30 bytes (~1.6 MB), 60 % of the 4 MB app partition free, bootloader 33 %
+free. Component versions stayed as locked (LVGL 9.5.0, esp_lvgl_port 2.9.0,
+esp_lcd_co5300 2.1.0, cst9217 2.0.0); the component manager rewrote only the
+idf version in `dependencies.lock`. The registry offers LVGL 9.6, port 2.9.3
+and co5300 2.2.0: do NOT update until the fork is verified on the device. The
+installer showed two "exit code 127" errors in `git submodule foreach` steps
+(fileMode, newlines); `git submodule status` was clean and `idf.py --version`
+reports `v5.5.6-dirty` as a result, harmless.
+
+**FIRST FLASH (10-12-2026): boots and works.** Log clean (no E lines):
+settings migrated from upstream NVS ("504 of 808 bytes", CO2 rule migrated,
+WiFi kept and reconnected, WPA3); display buffer in PSRAM (424 KB) with 29 KB
+internal staging; SEN66 found (serial 4C515B574DA27B86, firmware 4.0);
+**free internal heap after boot 82 KB** (upstream left ~42 KB, so the PSRAM
+move freed ~40 KB); web panel shows 1.7.3-fork.5; test alarm works. Screen
+first looked dead: his upstream brightness setting of 1 carried over (works
+as designed, but see the clamp item below). Owner: redraw is a bit slower
+than upstream but "totally acceptable".
+Small fixes found, for the next batch:
+- Two Spanish log strings left: `net.c:85` "conectado, IP" and
+  `pmu_axp2101.c:62` "PMU presente".
+- Minimum brightness (owner, 10-12-2026): a normal brightness of 1 makes the
+  AMOLED look off. New web setting "Minimum brightness" (append-only field,
+  default ~10 of 255): the normal-brightness slider (web, and the swipe-down
+  panel later) cannot go below it, and sanitising raises a stored normal
+  brightness to it. The dimmed brightness is NOT limited by it (may stay at
+  0 = off). The owner can still set the minimum to 0 deliberately.
+- **NOx index stuck at 1 (owner, 10-12-2026).** Burning paper near the
+  sensor sent VOC and CO2 high and triggered the alarm, but NOx stayed at 1
+  (1 h chart flat). Checked: parsing in `sen66.c` matches the SEN66 layout
+  for 0x0300 (NOx = int16 / 10, same as VOC, which works) and is upstream
+  code; the panel shows Sensor OK, so the status register has no VOC/NOx gas
+  error. Most likely NOT a fault: 1 is the index floor and the clean-air
+  baseline; paper burns cool with little fuel nitrogen, so little NOx, and
+  the strong reducing VOCs in smoke act against the oxidising NOx signal on a
+  MOx pixel. Next checks: a gas hob or a butane lighter flame held near it
+  for ~30 s. **Done by the owner the same day: a butane lighter flame for
+  ~30 s also left NOx at 1** (it set off other alarms). Suspicion of the NOx
+  pixel is now ~50/50; the raw-signal diagnostic decides it, so do it FIRST in
+  batch (a): read the raw VOC/NOx ticks
+  (SEN66 "read raw values", check the command code and word order in the
+  SEN6x datasheet before coding) and show them in the web panel, so a dead
+  NOx pixel (raw ticks flat) can be told from a quiet one.
+- **Device checklist on fork.5 (owner, 10-12-2026): 45 pass, 8 fail,
+  7 skip, 2 not needed (W2, W3).** Failures and findings, all for batch (a):
+  - D5 smoothness: no tearing, but swipes feel unresponsive; each page swipe
+    starts, pauses very briefly part-way, then resumes; ~half of quick/short
+    swipes snap back to the same page. Plan: detect the swipe with LVGL's
+    gesture event (short fast flicks count) and animate the tile change
+    ourselves with a short ease-out, retargeting if another swipe arrives;
+    find what blocks mid-animation (suspects: the 1 Hz `ui_update()` holding
+    the LVGL lock, chart redraws when a page comes into view, the PSRAM
+    buffer). Quick A/B for the owner: one build with `DISPLAY_PSRAM_BUFFER 0`.
+    **Scope cut by the owner (10-12-2026):** the brief pause "isn't so bad";
+    priority is a faster page animation, then short swipes registering. Do
+    not spend effort hunting the pause unless it falls out of that work.
+  - D6 power icon: wants it slightly lower (it sits on the PM chart line).
+  - D8 idle IP still overlaps the VOC row (= item 3).
+  - P2 web "Right now" order should be PM1.0, PM2.5, PM4.0, PM10 (today
+    PM2.5, PM10, PM1.0, PM4.0: order of the `M` map in the page JS).
+  - P4 "no ? in the alarm table": rendered the real page in headless Chrome
+    and the nine "?" buttons ARE there (last column, dim #334155 pills). He
+    uses Firefox. His full-page screenshot (Chrome and Firefox) shows them
+    too, at the far right of every row: he had not noticed them. Resolved as
+    "too subtle": make the "?" buttons more visible (brighter, larger, maybe
+    next to the reading name instead of a separate last column).
+  - H1 History shows one metric at a time: extend item 5 to choosing several
+    metrics (same-unit ones share an axis; others as stacked small charts).
+  - H2 CSV time column shows ##### in Excel: column too narrow for a date
+    (Excel issue, data fine; epoch shows 1.8E+09). Optional: nothing to fix in
+    firmware; told him to widen the column.
+  - B2 restore accepts any JSON: add a marker to backups (e.g.
+    "backup_of":"monitor-sen66" + version) and have the page refuse files
+    without it; the server already ignores unknown keys and sanitises.
+  - T3 Tapo: intermittent "request failed (HTTP 403)" on Fan on/off;
+    sometimes the plug still switched (the 403 hit the read-back
+    get_device_info), once it did not (403 on set_device_info). Plan, as
+    python-kasa does: on 403 redo the handshake once and retry that request;
+    keep the KLAP session between actions until its TIMEOUT (fewer
+    handshakes); say clearly whether the switch happened but could not be
+    confirmed. Plug firmware 1.4.6 does speak KLAP (Check works).
+  - T4 the Tapo password field shows a filled, revealable password after
+    saving: the firmware never sends it back (GET has no tapo_pass; only the
+    with-secrets backup does), so it is the browser's password manager
+    autofilling the email+password pair. Make the page stop the autofill
+    (readonly until focus or similar) so it shows "(unchanged)" like WiFi.
+  - NOx stays 1 even with a lighter flame (see the NOx item).
+  - **PSRAM A/B done by the owner (10-12-2026):** built with
+    `DISPLAY_PSRAM_BUFFER 0`: swiping noticeably smoother and faster, the
+    short pause near the start of each swipe still there but shorter (so it
+    is partly the animation/gesture handling, not only PSRAM). Owner's
+    message read "there is now screen tearing", probably a typo for "no";
+    asked him to confirm: he confirmed REAL tearing (horizontal jagged edges
+    while swiping) with the internal buffer, and **free internal heap 32 KB**
+    at boot (upstream left ~42 KB; the fork's own additions use the rest).
+    32 KB is below what upstream already called tight (26 KB failed, 42 KB
+    ok) for WiFi + web + MQTT + OTA + Tapo, so advised going back to
+    `DISPLAY_PSRAM_BUFFER 1` for daily use. Diffed against upstream: with
+    PSRAM off the fork's display path is the same as upstream (runtime row
+    count, no TE sync). Tearing comes from flushing a partial buffer in
+    several chunks per frame with no sync to the panel scan; fewer rows (less
+    free RAM) = more chunks = more visible. Plan for batch (a): keep the
+    full-frame PSRAM buffer and add tear-free sync on the panel's TE pin
+    (GPIO13 = LCD_TE in `board.h`): wait for the TE edge before sending a
+    frame; a full 466x466 frame over QSPI at 80 MHz takes ~11 ms, under the
+    ~16.7 ms scan, so it can stay ahead of the scan. Plus the swipe rework
+    and a shorter page animation (owner: still a tad slow even without
+    PSRAM). That build warned `stage_draw_bitmap` and
+    `s_stage_panel` defined but not used: wrap the staging code in
+    `#if DISPLAY_PSRAM_BUFFER` so either setting builds clean. Advised: keep
+    the internal buffer for now (nothing needs the memory yet), read the
+    "free internal heap" figure from that build's boot log, and revisit when
+    the Bambu TLS connection lands; a middle option then is an internal
+    buffer with fewer rows instead of PSRAM.
+  - **Fan plug x printer (owner, 10-12-2026):** once printer monitoring is
+    proven, link the Tapo fan to printer events (e.g. fan on when a print
+    starts, off N minutes after it ends). This is the "automation rules"
+    section planned for the Bambu work (greyed out until monitoring works).
+    Fan control itself works well on the owner's plug (firmware 1.4.6).
+- **Silencing should quiet ALL alerts for a while** (owner, 10-12-2026). Seen:
+  burning paper rang the alarm, he silenced it, and it rang again once or
+  twice almost at once. Cause (from `alarm_check()` in `app_main.c`): silence
+  only stops the current ring; every rule triggers on its own, so one smoke
+  event fires several in a row (VOC jump, VOC > 250, CO2 > 1200, PM2.5 > 35),
+  each starting a new ring. Fix agreed: silencing (touch or web) starts a
+  quiet period using the existing snooze mechanism; new length setting
+  "After silencing, stay quiet for (minutes)", default 15, 0 = off (old
+  behaviour), max e.g. 240, append-only settings field. Alerts keep being
+  logged and the screen keeps its colours during it; "Cancel snooze" ends it;
+  the web panel's snooze line shows the time left. Trade-off told to the
+  owner: a genuinely new problem inside the quiet period does not ring.
+- **Alarm banner names the sensor** (owner, 10-12-2026). Today the banner
+  (`ui_set_alarm()`, top layer, y = -80) only says "tap to silence". Show
+  which rule fired and its value, e.g. "VOC high: 312", or "VOC jump" for the
+  rise alert; if several are active, the latest plus "+1". Pass the metric
+  and value from `alarm_check()` to the UI (ui.c must stay ESP-IDF free). The
+  web panel's alarm card should list the active rules too.
+- **Swipe feel** (owner, 10-12-2026): the page-change animation takes ~0.6 s
+  and a second swipe during it is ignored (stays on the same page). Shorten
+  the tileview snap animation and make a swipe that arrives mid-animation
+  continue to the following page. Check LVGL 9.5's tileview/scroll snap code
+  for where the duration comes from before changing it. The PSRAM buffer
+  lowers the frame rate, which makes it look slower/choppier; compare with
+  `DISPLAY_PSRAM_BUFFER 0` if in doubt.
+- **All-clear chime vs quiet period:** today the two-tone "all clear"
+  (880 -> 660 Hz) plays when every active rule has cleared, but NOT while
+  snoozed. Once silencing starts a quiet period it would be suppressed after
+  a silence. Proposed to the owner: still play the all-clear during the
+  post-silence quiet period (it is short and is good news), keep it muted
+  during a manual snooze. Confirm with him.
+- Before the owner flashes PrintSphere onto this same board (10-12-2026):
+  advised a web-panel backup WITH passwords first; afterwards
+  `idf.py -p COM7 erase-flash` then flash ours, set WiFi via the
+  SEN66-D0DD58 setup network (192.168.4.1), then restore the backup.
+- Order agreed 10-12-2026: the owner first runs the device checklist on
+  fork.5; every failure he reports goes into batch (a) together with the
+  items above.
+- Web "Right now" prints JS numbers raw, so 1.0 shows as "1" and 22.0 as
+  "22": format with the metric's decimals.
+- **PSRAM render buffer: revisit at the end** (owner, 10-12-2026). Once the
+  planned features (Bambu TLS, swipe panel) are in, check the free internal
+  heap; if there is enough headroom, move LVGL's buffer back to internal RAM
+  (`DISPLAY_PSRAM_BUFFER 0` in `display.c`) for faster redraws.
+Photos of fork.5 on the device (10-12-2026): units render well on the
+summary page and the idle grid (fit inside the glass, bottoms aligned). Two
+findings: (1) on the PM page the right-hand mini ("1.5 ug/m3") already ends
+almost on the arc's inner edge, so two-digit PM values WILL touch the ring
+until item 2 (ring 448) lands; then widen the PM minis from +-95 to ~+-110 and
+re-check with `--scenario bad`. (2) The temperature unit is a capital "C" in
+14 px next to 22 px digits and reads like a lowercase "c". Options: draw it
+at 16 px, or add a degree sign: regenerate the `main/fonts/font_de_*.c`
+fallback fonts with lv_font_conv adding glyph 0xB0 (needs npm/network; Claude's
+sandbox had none) and use "\xC2\xB0C" for the screen unit only.
+The owner's on-device list (ring not at the edge, charts reaching the edge,
+edge taps, swipe-down panel, IP over VOC, PM taps) is all the PLANNED items
+1-7 above, not yet implemented; told him so.
+
+**GitHub account separation (owner, 10-12-2026).** The owner does not want
+this personal project mixed with his WORK GitHub account. The fork is public,
+so read it ANONYMOUSLY only (plain `git clone` of the public URL; `add_repo`
+with read access, which attaches no credentials). Never call `add_repo` with
+`access: "push"`, never use GitHub API/MCP tools on it, never push: any push
+from a work-linked Claude session would go through whatever GitHub account
+that session is linked to. Changes go to the owner as files or a zip, and he
+commits from his personal GitHub account.
+
+**Checking the screen without SDL (fork.6):** `sim/build_headless.sh
+[LVGL_DIR]` builds the simulator with no window (fake clock, in-memory
+display) and `--shots` saves BMPs; `BANNER="CO2 high: 1250 ppm"` also shows
+the alarm banner and saves the top layer as `top_N.bmp` (ARGB, overlay it on
+`sen66_N.bmp`). In Claude's sandbox: `git clone --depth 1 --branch v9.5.0
+https://github.com/lvgl/lvgl` (GitHub is reachable; SDL2 is not installed),
+then build and convert with PIL. Use it to check every layout change before
+sending it. LVGL's `lv_snapshot` of the screen never includes the top layer.
+
+**Overall build order (agreed 10-12-2026, supersedes the list below):**
+- **fork.6 = DONE 10-12-2026 (host tests + headless renders only; not yet
+  flashed):** everything listed on the next lines, see the README changelog.
+  Not done in it, by choice: nothing; the "?" help bubbles in Right now
+  stay in fork.9. Tapo note for later: `tapo_run()` keeps a static KLAP
+  session and is NOT thread-safe; add a mutex before the printer automation
+  calls it from another task.
+- fork.6 = quick fixes from the checklist: Tapo 403 retry + session reuse,
+  restore marker, Right-now order, "?" style, web decimals, Spanish logs,
+  minimum brightness setting, silence quiet period (+ all-clear during it),
+  alarm banner names the sensor, units toggle, NOx raw-signal diagnostic,
+  display.c warnings, idle IP lower, power icon lower, temperature unit size.
+- fork.7 = screen layout and feel: ring 448 + 340 px charts + wider PM minis,
+  faster page animation + short swipes count, TE sync (tearing), edge taps.
+- fork.8 = swipe-down panel (brightness, units/large-text toggles, snooze,
+  WiFi/sensor/battery/Tapo, restart).
+- fork.9 = PM chart focus, large text, help bubbles, default page, web
+  history multi-metric.
+- then the setup screen + WPA2 setup AP; then Bambu phases 1-3.
+Rationale given to the owner: fixes first because they affect daily use and
+are small; layout before Bambu because the printer pages should be built on
+the settled ring/page geometry, and the swipe-down panel will carry the Tapo
+and printer state.
+
 Build order agreed 10-12-2026: nothing from this list until the owner has
 compiled and flashed fork.5. Then small batches with the simulator checked
 before each reaches him: (a) units toggle + item 3 IP move + item 2 bigger
@@ -508,6 +750,50 @@ b01e1d3 (v1.7.9, 18-11-2026):
     microphones / sound meter); be memory-conscious throughout. Prefer making
     such features switchable (setting or Kconfig) over removing them, and
     measure the free internal heap in the boot log before and after.
+
+- **TEST RESULT (owner, 10-12-2026): POSITIVE.** PrintSphere v1.7.9 in
+  Cloud-only mode works with his X2D: status page (state, %, layer, nozzle /
+  bed / chamber temps, time left, HMS code), AMS page (filament, AMS HT
+  humidity/temp), model render, chimes. Its local mode never worked (as
+  expected without Developer Mode): drop everything local (printer IP,
+  hostname, serial-for-local, camera). It showed only the AMS HT, not his
+  second unit (AMS 2): ours should loop over every AMS unit in the report
+  ("show both; if hard, neither"). Its swipe is also a bit slow on this board.
+  **Owner wants the port** "if not too many tokens / not complicated":
+  primarily automatic fan (Tapo on at print start, off 15 min after the print
+  ends; the 15 min adjustable), plus extra screen pages when a printer is
+  connected (print status, AMS, model render) and a printer selection for
+  more than one printer. Agreed phasing (after batch (a)):
+  1. Cloud sign-in in the web panel incl. the email verification-code box
+     (and 2FA), token storage, device list, cloud MQTT (TLS, verified),
+     parse status fields, master switch, fan automation with the off delay,
+     one printer status page. This is the value; do it first.
+  2. AMS page (all units), printer selection.
+  3. Print chimes, only these (owner, 10-12-2026): print started, print
+     finished, print error, print paused, HMS alert, filament change. Not
+     PrintSphere's "click" or "reconnect" sounds.
+  **Model render: DROPPED entirely (owner, 10-12-2026).**
+  Also (owner, 10-12-2026): the printer-driven fan control has its own web
+  toggle ("Fan follows the printer", separate from the master monitoring
+  switch, so monitoring can run without touching the fan); and the print
+  status also appears in the web panel, with more detail than the screen
+  where the report has it (e.g. file name, layer, speeds, temps, AMS slots,
+  HMS codes).
+  Own C implementation using PrintSphere only as a protocol reference
+  (licence: Federation Non-Commercial 1.1; no code copied). Prefer storing
+  the access/refresh token and NOT keeping the Bambu password after sign-in,
+  if the token refresh flow allows it (smaller exposure). Put mbedTLS buffers
+  in PSRAM (`MBEDTLS_EXTERNAL_MEM_ALLOC` / dynamic buffers) and measure the
+  heap. Not wanted: PrintSphere's portal PIN ("hold for PIN"), swipe up/down
+  brightness (our swipe-down opens the settings panel; brightness lives
+  there).
+- **Setup access point (owner, 10-12-2026, from PrintSphere):** (1) a
+  dedicated setup screen on the OLED while the setup AP is up, showing the AP
+  name, its password and http://192.168.4.1; (2) the setup AP must be WPA2
+  with a password, not open. PrintSphere uses a fixed published password;
+  better: a random 8+ character password generated once per device, stored in
+  NVS and shown only on the screen (so joining needs physical access).
+  Keep it ASCII and avoid look-alike characters (0/O, 1/l).
 
 ### Decided by the owner
 

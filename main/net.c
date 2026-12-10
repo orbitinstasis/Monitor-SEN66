@@ -82,7 +82,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
         s_fails = 0;
         s_state = NET_CONNECTED;
-        ESP_LOGI(TAG, "conectado, IP %s", s_ip);
+        ESP_LOGI(TAG, "connected, IP %s", s_ip);
         start_sntp();
     }
 }

@@ -28,6 +28,9 @@ typedef enum {
     STR_LBL_TEMP,          // short temperature label
     STR_LBL_HUM,           // short humidity label
     STR_ALARM_TAP,         // "ALARM - tap to silence" (fork)
+    STR_ALARM_HIGH,        // "%s high" (fork.6, contains a %s)
+    STR_ALARM_JUMP,        // "VOC jump" (fork.6)
+    STR_TAP_SILENCE,       // "tap to silence" (fork.6, banner second line)
     STR_COUNT,
 } str_id_t;
 

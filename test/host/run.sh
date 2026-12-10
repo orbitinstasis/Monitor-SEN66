@@ -69,16 +69,26 @@ gcc -std=gnu11 -include "$HERE/stubs/compat.h" -w -fsanitize=address,undefined -
 python3 "$HERE/fake_tapo_plug.py" 18765 'Ben@Example.com' 'pa"ss w0rd' > "$OUT/plug1.log" 2>&1 & P1=$!
 python3 "$HERE/fake_tapo_plug.py" 18766 'x@y.z' 'p' --mode tpap > "$OUT/plug2.log" 2>&1 & P2=$!
 python3 "$HERE/fake_tapo_plug.py" 18767 '' '' > "$OUT/plug3.log" 2>&1 & P3=$!
-trap 'kill $P1 $P2 $P3 2>/dev/null; rm -rf "$OUT"' EXIT
+python3 "$HERE/fake_tapo_plug.py" 18768 'a@b.c' 'pw' --expire 2 > "$OUT/plug4.log" 2>&1 & P4=$!
+trap 'kill $P1 $P2 $P3 $P4 2>/dev/null; rm -rf "$OUT"' EXIT
 sleep 1.5
 # 10 rounds: each starts a fresh session with random seeds, so negative and
 # positive sequence numbers both get exercised.
 for i in $(seq 10); do "$OUT/ht" 127.0.0.1:18765 'Ben@Example.com' 'pa"ss w0rd' ok > "$OUT/t.log" 2>&1 || { cat "$OUT/t.log"; exit 1; }; done
 echo "on/off/status round trip x10 OK"
+# fork.6 session reuse: each round is one process making 4 calls; with the
+# session kept that is 1 handshake per round (it used to be 4).
+H=$(grep -c '^handshake' "$OUT/plug1.log"); [ "$H" -eq 10 ] || { echo "expected 10 handshakes, got $H"; exit 1; }
+echo "one handshake per 4-call round (session reused) OK"
 "$OUT/ht" 127.0.0.1:18765 'ben@example.com' 'pa"ss w0rd' "wrong TP-Link" 2>/dev/null | tail -1
 "$OUT/ht" 127.0.0.1:18766 'x@y.z' 'p' "refused the handshake" 2>/dev/null | tail -1
 "$OUT/ht" 127.0.0.1:18799 'x@y.z' 'p' "cannot reach" 2>/dev/null | tail -1
 "$OUT/ht" 127.0.0.1:18767 'any@one.com' 'whatever' ok 2>/dev/null | tail -1   # blank-credential fallback
+# fork.6: a plug that drops the session (403) gets one new handshake and a
+# retry, never an error.
+"$OUT/ht" 127.0.0.1:18768 'a@b.c' 'pw' ok > "$OUT/t4.log" 2>&1 || { cat "$OUT/t4.log"; exit 1; }
+grep -q "dropped session" "$OUT/plug4.log" || { echo "expire test did not drop a session"; exit 1; }
+echo "dropped session (403) recovered by retry OK"
 
 echo "== settings POST fuzz under AddressSanitizer/UBSan"
 gcc -std=gnu11 -include "$HERE/stubs/compat.h" -w -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all \
