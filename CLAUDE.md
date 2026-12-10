@@ -692,6 +692,15 @@ sending it. LVGL's `lv_snapshot` of the screen never includes the top layer.
   SWIPE_MIN_PX 25 + SWIPE_MIN_SHIFT 15. Deferred from the plan: large-text
   toggle (fork.9), Tapo state (needs tracked state, comes with printer
   automation).
+- fork.8 device test (10-12-2026): all 14 passed. fork.8.1 = panel backdrop
+  blur (LVGL 9.5 `blur_backdrop`, radius 40, bg ~45 % black; pages pause
+  while open since anything changing underneath re-blurs the whole screen;
+  `PANEL_BLUR 0` to revert) and battery red below 20 % in every power state.
+  Owner noticed (test 8) that an alert crossing during a snooze stays silent
+  after the snooze ends while the reading is still high (the rule is latched
+  until it drops below Re-arm). Owner said that is fine; I suggested a
+  reminder ring when a snooze/quiet period ends with a rule still active, as
+  an option. Not implemented.
 - Original fork.8 plan: swipe-down panel (brightness, units/large-text toggles, snooze,
   WiFi/sensor/battery/Tapo, restart) **plus an About button** (owner,
   10-12-2026): project name, fork URL github.com/orbitinstasis/Monitor-SEN66,

@@ -19,6 +19,7 @@ typedef enum { LV_SCROLLBAR_MODE_OFF=0 } lv_scrollbar_mode_t; typedef enum { LV_
 #define LV_PART_KNOB 0x030000u
 #define LV_PART_ITEMS 0x050000u
 #define LV_OPA_COVER 255
+#define LV_OPA_60 153
 #define LV_OPA_TRANSP 0
 #define LV_CHART_POINT_NONE INT32_MAX
 #define LV_SYMBOL_BATTERY_FULL "\xEF\x89\x80"
@@ -85,3 +86,5 @@ lv_event_code_t lv_event_get_code(lv_event_t*); void lv_label_set_long_mode(lv_o
 int32_t lv_obj_get_scroll_x(const lv_obj_t*); int32_t lv_obj_get_y(const lv_obj_t*); void lv_obj_set_y(lv_obj_t*,int32_t);
 void lv_obj_set_width(lv_obj_t*,int32_t); void lv_obj_set_ext_click_area(lv_obj_t*,int32_t); uint32_t lv_tick_elaps(uint32_t);
 void lv_obj_set_style_shadow_width(lv_obj_t*,int32_t,lv_style_selector_t); void lv_obj_set_style_text_line_space(lv_obj_t*,int32_t,lv_style_selector_t);
+/* fork.8.1: backdrop blur */
+void lv_obj_set_style_blur_radius(lv_obj_t*,int32_t,lv_style_selector_t); void lv_obj_set_style_blur_backdrop(lv_obj_t*,bool,lv_style_selector_t);

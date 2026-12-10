@@ -121,6 +121,17 @@ static void take_shot(const char *dir, int idx)
             lv_draw_buf_destroy(top);
         }
     }
+    // fork.8.1: the panel's backdrop blur only exists in the real display
+    // render, so with PANEL also save what the display buffer holds
+    // (frame_N.bmp; the display renders in FULL mode, one whole frame).
+    if (getenv("PANEL")) {
+        lv_refr_now(NULL);
+        lv_draw_buf_t *fb = lv_display_get_buf_active(NULL);
+        if (fb) {
+            snprintf(path, sizeof(path), "%s/frame_%d.bmp", dir, idx);
+            save_bmp(path, fb);
+        }
+    }
 }
 
 int main(int argc, char **argv)
@@ -195,8 +206,10 @@ int main(int argc, char **argv)
             .bat_pct = 82, .charging = true, .usb = true, .snooze_left_s = 0,
         };
         ui_set_panel_info(&pi);
-        ui_panel_set_open(strcmp(getenv("PANEL"), "about") == 0 ? 2 : 1);
     }
+    // Opened 1 s in, after the first readings: the pages pause while the
+    // panel is open (fork.8.1), so opening at once would blur empty pages.
+    bool panel_pending = getenv("PANEL") != NULL;
 
     // In capture mode the page changes every 3 s: we shoot 1.5 s after each
     // change, with the tileview animation already finished.
@@ -220,6 +233,10 @@ int main(int argc, char **argv)
             snprintf(hhmm, sizeof(hhmm), "%02ld:%02ld",
                      (vnow_s / 3600) % 24, (vnow_s / 60) % 60);
             ui_update(&s);
+            if (panel_pending && now >= 1000) {
+                panel_pending = false;
+                ui_panel_set_open(strcmp(getenv("PANEL"), "about") == 0 ? 2 : 1);
+            }
             // Simulated battery. In interactive mode it runs down so you can
             // see the colour bands; in captures it is fixed, or the
             // documentation images come out with the battery in red and it

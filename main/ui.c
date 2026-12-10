@@ -697,6 +697,9 @@ static void on_activity(lv_event_t *e)
 #define PANEL_DRAG_PX  40
 #define PANEL_ANIM_MS  180
 #define RESTART_ARM_MS 3000
+#ifndef PANEL_BLUR
+#define PANEL_BLUR     1   // 0 = plain opaque black panel (fork.8 look)
+#endif
 
 static lv_obj_t *s_panel, *s_pnl_main, *s_pnl_about;
 static lv_obj_t *s_pnl_slider, *s_pnl_units_lbl, *s_pnl_snooze_lbl;
@@ -744,6 +747,8 @@ static void panel_close(bool animate)
 {
     if (!s_panel || !s_panel_open) return;
     s_panel_open = false;
+    const air_sample_t last = s_last;
+    ui_update(&last); // catch up on what changed behind the panel
     if (animate) {
         panel_animate(false);
     } else {
@@ -875,7 +880,18 @@ static void panel_build(void)
     lv_obj_remove_style_all(s_panel);
     lv_obj_set_size(s_panel, SCR_W, SCR_H);
     lv_obj_set_style_bg_color(s_panel, col(0x000000), 0);
+#if PANEL_BLUR
+    // fork.8.1 (owner: "like phones"): the page behind is blurred and darkened.
+    // LVGL's software blur at radius >= 32 filters only every 3rd pixel each
+    // way, so the blur itself is cheap; the cost is that anything changing
+    // underneath redraws the whole screen, which is why ui_update() pauses
+    // while the panel is open.
+    lv_obj_set_style_bg_opa(s_panel, 115, 0); // ~45 %
+    lv_obj_set_style_blur_radius(s_panel, 40, 0);
+    lv_obj_set_style_blur_backdrop(s_panel, true, 0);
+#else
     lv_obj_set_style_bg_opa(s_panel, LV_OPA_COVER, 0);
+#endif
     lv_obj_remove_flag(s_panel, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_panel, on_panel_pressed, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_panel, on_panel_released, LV_EVENT_RELEASED, NULL);
@@ -1219,6 +1235,10 @@ void ui_init(air_history_t *hist, const ui_config_t *cfg,
 void ui_update(const air_sample_t *s)
 {
     s_last = *s;
+    // fork.8.1: hidden behind the blurred panel; updating would force a
+    // full-screen redraw + blur every second. The first tick after closing
+    // catches up.
+    if (s_panel_open) return;
     char buf[48], buf2[16];
 
     // See CHART_REFRESH_TICKS.
@@ -1391,9 +1411,11 @@ void ui_set_status(const char *time_str, bool wifi, bool mqtt, bool mqtt_configu
             snprintf(buf, sizeof(buf), "%s %d%%", level, bat_pct);
         }
         label_text(s_status_bat, buf);
-        const uint32_t color = charging     ? 0x22c55e
+        // fork.8.1 (owner): red below 20 %, even while charging or plugged
+        // in, so a low battery is never shown in a reassuring colour.
+        const uint32_t color = bat_pct < 20 ? 0xef4444
+                             : charging     ? 0x22c55e
                              : usb          ? 0x94a3b8
-                             : bat_pct < 12 ? 0xef4444
                              : bat_pct < 30 ? 0xf97316
                                             : 0x94a3b8;
         text_color(s_status_bat, col(color));

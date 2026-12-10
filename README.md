@@ -803,6 +803,29 @@ at version **1.7.3** (`main/version.h`), taken as a source snapshot (ZIP, no
 git history) in December 2026. To see exactly what this fork changed, diff
 against upstream 1.7.3.
 
+### [1.7.3-fork.8.1] - 2026-12-10
+
+From the fork.8 device test (all 14 checks passed). Checked on the PC (host
+tests, scripted touch test, renders of the panel over three pages); not yet
+flashed.
+
+#### Changed
+- **Swipe-down panel blurs the page behind it** (owner: "like phones")
+  instead of covering it in black: LVGL 9.5's backdrop blur, radius 40, with
+  ~45 % black on top so the text stays readable. The blur itself is cheap
+  (at this radius LVGL filters every 3rd pixel each way); what costs is that
+  any change underneath forces a full-screen redraw and blur, so the pages
+  stop updating while the panel is open and catch up when it closes.
+  `PANEL_BLUR 0` in `main/ui.c` brings back the plain black panel. Files:
+  `main/ui.c` (`panel_build`, `ui_update`, `panel_close`).
+- **Battery indicator red below 20 %**, whether on battery, charging or
+  plugged in (it was red only below 12 % and only on battery). File:
+  `main/ui.c` (`ui_set_status`).
+- Simulator: with `PANEL=1` captures also save `frame_N.bmp`, the real display
+  buffer (the blur only exists there), and the panel opens 1 s in so the pages
+  behind have data. File: `sim/main.c`.
+- `APP_VERSION` is `1.7.3-fork.8.1`.
+
 ### [1.7.3-fork.8] - 2026-12-10
 
 The swipe-down panel, an About screen and web footer, and two follow-ups
