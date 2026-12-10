@@ -34,7 +34,11 @@
 
 // VOC jump alert: default size (index points) and window (minutes). The window
 // is limited by the detector's buffer (ALARM_RISE_MAX_WINDOW_S in alarm.h).
-#define ALARM_VOC_RISE_DEFAULT      100
+// fork.7: 100 -> 150. The owner saw 100 trigger with nobody doing anything
+// (10-12-2026, the day the sensor's VOC learning was wiped by an erase-flash);
+// ordinary activity (cooking, cleaning sprays, people nearby) moves the index
+// by 100+ too. ABS fumes typically push it far higher.
+#define ALARM_VOC_RISE_DEFAULT      150
 #define ALARM_VOC_RISE_MIN_DEFAULT  10
 #define ALARM_VOC_RISE_MAX          400
 #define ALARM_VOC_RISE_MIN_MAX      10

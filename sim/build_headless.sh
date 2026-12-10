@@ -5,6 +5,7 @@
 #
 #   sim/build_headless.sh [LVGL_DIR]
 #   sim/build_headless/sen66_sim --page 2 --scenario bad --shots /tmp/caps 1
+#   sim/build_headless/swipe_test      (scripted swipes and edge taps, fork.7)
 #
 # LVGL_DIR defaults to managed_components/lvgl__lvgl (present after one
 # `idf.py build`); any LVGL 9.5 checkout works, e.g.
@@ -31,4 +32,6 @@ done | CF="$CF" L="$L" B="$B" xargs -r -P "$(nproc)" -n 1 \
 M="$ROOT/main"
 gcc $CF -I"$M" -I"$M/fonts" "$B/sim_main.c" "$M/air.c" "$M/history.c" "$M/ui.c" "$M/i18n.c" \
     "$M/fonts/fonts.c" "$M"/fonts/font_de_*.c "$B"/obj/*.o -lm -o "$B/sen66_sim"
-echo "built $B/sen66_sim"
+gcc $CF -I"$M" -I"$M/fonts" "$HERE/swipe_test.c" "$M/air.c" "$M/history.c" "$M/ui.c" "$M/i18n.c" \
+    "$M/fonts/fonts.c" "$M"/fonts/font_de_*.c "$B"/obj/*.o -lm -o "$B/swipe_test"
+echo "built $B/sen66_sim and $B/swipe_test"

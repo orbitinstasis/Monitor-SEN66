@@ -78,6 +78,14 @@ static esp_err_t codec_init(void)
     reg_write(0x13, 0x10);   // output to the amplifier
     reg_write(0x1C, 0x6A);
     reg_write(0x37, 0x08);
+    // fork.7: unmute the DAC explicitly. The resets in reg 0x00 above only
+    // reset the digital blocks, NOT the registers, and the codec stays
+    // powered across a reflash (USB). Other firmware (PrintSphere, through
+    // esp_codec_dev) mutes the DAC in reg 0x31 between sounds; after
+    // flashing this firmware over it the speaker stayed silent until a power
+    // cycle (owner, 10-12-2026, confirmed by unplugging). 0x00 = DAC unmuted,
+    // the reset default.
+    reg_write(0x31, 0x00);
     return ESP_OK;
 }
 

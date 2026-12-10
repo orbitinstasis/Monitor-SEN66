@@ -605,6 +605,51 @@ from a work-linked Claude session would go through whatever GitHub account
 that session is linked to. Changes go to the owner as files or a zip, and he
 commits from his personal GitHub account.
 
+**fork.6 device test (owner, 10-12-2026)**, after `erase-flash`, setup AP and
+restoring his fork.5 backup: 1, 2, 5 (likely), 6, 8, 9, 11, 12, 13 pass;
+7 partly; **3 FAILS: no sound at all** (banner shows, alarm can be
+silenced, Test alarm silent, volume 84). **CONFIRMED by the owner: a 10 s
+USB power cycle brought the sound back.** Hypothesis was (~65 %): he ran
+PrintSphere on the board just before; the ES8311 codec stays powered across
+a flash (USB), and `codec_init()` only pulses the digital reset bits of reg
+0x00, which do NOT restore registers. PrintSphere (esp_codec_dev) mutes the
+DAC through reg 0x31 when idle; our init never writes 0x31, so the DAC stays
+muted. Asked him to unplug power ~10 s (full codec power cycle) as the test.
+Fix for fork.7 regardless: write 0x31 = 0x00 (unmute) in codec_init (and
+consider re-asserting it before each sound). Other findings:
+- 7: the Brightness slider's lower limit only updates after Save + restart
+  (set from brightness_min on page load); the screen does respect the floor
+  live (server clamp). Fix: update the slider's min as the Minimum field is
+  typed. Dimmed brightness stays unlimited (agreed).
+- 10: **NOx pixel works**: raw NOx ticks ~15,480 (+-50 noise) rose to ~17,700
+  with a lighter; index went 1 -> 2 -> 4. So NOx = 1 in normal air is
+  correct; issue closed. The raw row can stay as a diagnostic.
+- 6: owner suggests the Climate page should ignore the units toggle (lots of
+  room), or show temperature/humidity small under the battery icon on every
+  page and drop the Climate page. Recommended: exempt the Climate page from
+  the toggle and keep it (it has the only on-device temp/humidity chart).
+  Owner: revisit the temp/humidity line on every page "at the end if there's
+  space".
+- 11: "?" in Right now = fork.9 help bubbles (planned, not missing).
+- Swipe speed/short swipes = fork.7 (planned, not in fork.6).
+- New requests: "Reset to defaults" button for the alarm sound settings
+  (fork.7); WiFi network scan + pick in the setup page like PrintSphere
+  (put with the setup-AP batch: an AP+STA scan can briefly upset the phone's
+  connection to the setup AP, needs care, not trivial); no more docx/xlsx in
+  the fork zips (owner, 10-12-2026).
+- Clock and network line (owner, 10-12-2026): the 16 px clock is "so small
+  it's basically useless"; make it larger (22-28 px; with the 448 ring the
+  free width at y = -140 is ample) in fork.7. The "wifi / no wifi / mqtt"
+  line moves to the swipe-down panel (fork.8); on the pages show only a
+  small warning, in RED, while WiFi (or MQTT, if configured) is down
+  (owner agreed 10-12-2026). Done in fork.7 for the pages.
+- Printer pages (later): use OUR ring style for print progress 0-100 % (the
+  270-degree arc like the gauges), not PrintSphere's full circle; take its
+  elements, not its layout. Show the owner mockups of the printer pages and
+  the web monitoring section BEFORE coding them. Note: PrintSphere kept
+  "printing 100 %" for ~5 min after the print ended (printer finishing); the
+  fan-off delay should count from the printer's FINISH state.
+
 **Checking the screen without SDL (fork.6):** `sim/build_headless.sh
 [LVGL_DIR]` builds the simulator with no window (fake clock, in-memory
 display) and `--shots` saves BMPs; `BANNER="CO2 high: 1250 ppm"` also shows
@@ -626,6 +671,13 @@ sending it. LVGL's `lv_snapshot` of the screen never includes the top layer.
   minimum brightness setting, silence quiet period (+ all-clear during it),
   alarm banner names the sensor, units toggle, NOx raw-signal diagnostic,
   display.c warnings, idle IP lower, power icon lower, temperature unit size.
+- **fork.7 = DONE 10-12-2026 (PC checks only; not yet flashed):** ring 448,
+  340 px charts, wider minis, 180 ms page animation, short swipes count
+  (>= 35 px), edge taps with wrap, clock 28 px, red "no wifi"/"no mqtt"
+  only, Climate keeps units, codec unmute (reg 0x31), live brightness floor,
+  alarm sound reset button, VOC jump default 150. TE sync NOT done: tearing
+  only happened with the internal buffer; revisit only if that comes back.
+  `sim/build_headless/swipe_test` checks the swipe/tap logic headlessly.
 - fork.7 = screen layout and feel: ring 448 + 340 px charts + wider PM minis,
   faster page animation + short swipes count, TE sync (tearing), edge taps.
 - fork.8 = swipe-down panel (brightness, units/large-text toggles, snooze,

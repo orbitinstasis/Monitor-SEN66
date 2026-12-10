@@ -41,7 +41,7 @@ const assert=require('assert');
   assert.equal(named.rule_co2_en.checked,true);assert.equal(named.rule_nox_en.checked,false);
   assert.equal(String(named.rule_voc_on.value),'250');assert.equal(named.alarm_voc_rise_en.checked,true);
   assert.equal(String(named.alarm_beep_hz.value),'1000');assert.equal(String(els.snz.value),'60');assert.equal(String(els.rs.textContent),'30');
-  assert(els.q_co2.title.includes('1200'),'co2 tooltip');assert(removedNoiseOpt,'noise history option removed');assert.equal(named.noise_offset_db.style.display,'none');assert(els.q_rise.title.includes('100 points'),'rise tooltip');
+  assert(els.q_co2.title.includes('1200'),'co2 tooltip');assert(removedNoiseOpt,'noise history option removed');assert.equal(named.noise_offset_db.style.display,'none');assert(els.q_rise.title.includes('150 points'),'rise tooltip');
   assert(els.q_sound.title.includes('500 ms'),'sound tooltip');
   console.log('power badge:',els.pw.textContent,'| table:',els.st.innerHTML.match(/<tr><td>Power<\/td><td>[^<]*/)[0]);
   eval('help("pm25")');assert(!els.rhelp.hidden&&els.rhelp.textContent.includes('EPA'));eval('help("pm25")');assert(els.rhelp.hidden);

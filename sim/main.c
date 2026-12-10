@@ -214,7 +214,7 @@ int main(int argc, char **argv)
             // looks like a fault.
             int bat = shots_dir ? 82 : 100 - (int)((vnow_s / 40) % 105);
             ui_set_ip("192.168.1.42");
-            ui_set_status(hhmm, true, true, "", bat < 0 ? 0 : bat, false, false);
+            ui_set_status(hhmm, true, true, true, "", bat < 0 ? 0 : bat, false, false);
             ui_tick_1s();
         }
 

@@ -49,7 +49,7 @@ int main(void){
   // snoozed: logged, not rung
   snooze=600; s.v[AIR_CO2]=1300; step(&s); assert(rings==5); snooze=0; s.v[AIR_CO2]=600; step(&s);
   // VOC jump: 100 -> 220 in 4 minutes
-  CFG.alarm_voc_rise_enabled=true; int r0=rings;
+  CFG.alarm_voc_rise_enabled=true; CFG.alarm_voc_rise=100; int r0=rings; // fixed here: the default changed (fork.7)
   for(int t=0;t<600;t++){s.v[AIR_VOC]=100; step(&s);}
   for(int t=0;t<240;t++){s.v[AIR_VOC]=100+t*0.5f; step(&s);} 
   printf("rings after jump: %d (was %d)\n",rings,r0); assert(rings==r0+1);

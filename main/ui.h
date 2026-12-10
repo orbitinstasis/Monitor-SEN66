@@ -41,8 +41,10 @@ void ui_update(const air_sample_t *s);
 // battery is connected. `usb` = external USB power present. Shown as: on
 // battery, level icon + percentage; plugged in, level icon + bolt (charging)
 // or plug (full) instead of the percentage; no battery, a plug only.
-void ui_set_status(const char *time_str, bool wifi, bool mqtt, const char *msg,
-                   int bat_pct, bool charging, bool usb);
+// fork.7: the network line shows only problems, in red: "no wifi", or "no
+// mqtt" when a broker is configured (`mqtt_configured`) but not connected.
+void ui_set_status(const char *time_str, bool wifi, bool mqtt, bool mqtt_configured,
+                   const char *msg, int bat_pct, bool charging, bool usb);
 
 // IP address to show in the idle view. Without it, the only way to find the
 // web panel is to check the router. Empty string = none.

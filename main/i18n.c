@@ -33,6 +33,7 @@ static const char *const TBL[STR_COUNT][LANG_COUNT] = {
     [STR_ALARM_HIGH]     = {"%s alto", "%s high", "%s hoch"},
     [STR_ALARM_JUMP]     = {"Subida de VOC", "VOC jump", "VOC-Anstieg"},
     [STR_TAP_SILENCE]    = {"toca para silenciar", "tap to silence", "tippen zum Stoppen"},
+    [STR_NO_MQTT]        = {"sin mqtt", "no mqtt", "kein MQTT"},
 };
 
 // The five levels. In German "MÄSSIG" has an umlaut and is the correct word:

@@ -803,6 +803,63 @@ at version **1.7.3** (`main/version.h`), taken as a source snapshot (ZIP, no
 git history) in December 2026. To see exactly what this fork changed, diff
 against upstream 1.7.3.
 
+### [1.7.3-fork.7] - 2026-12-10
+
+Screen layout and feel, plus the findings from the fork.6 device test.
+Checked on the PC (host tests, headless screen renders, and a scripted
+swipe/tap test on the real UI code); not yet flashed.
+
+#### Fixed
+
+- **No sound after flashing over other firmware.** The speaker codec
+  (ES8311) stays powered across a reflash, and its start-up reset only
+  resets the digital blocks, not the registers. PrintSphere had left the DAC
+  muted (register 0x31), so the alarm was silent until a power cycle (owner
+  confirmed). The DAC is now unmuted explicitly at start-up. `main/sound.c`.
+- **The Brightness slider's lower limit** only followed "Minimum
+  brightness" after Save and restart; it now changes as you type.
+  `main/webcfg.c`.
+
+#### Changed
+
+- **Bigger ring, narrower charts**: ring diameter 380 -> 448 px (9 px from
+  the glass edge); charts on the ring pages 430 -> 340 px, so they no longer
+  poke out past the ends of the arc; the small values on the summary and PM
+  pages spread further apart. `main/ui.c`.
+- **Faster page changes**: the page animation takes 180 ms (LVGL's default
+  is 200-400 ms; it felt like ~0.6 s on the device). **Short swipes count**:
+  a swipe of 35 px or more that LVGL would snap back now goes to the next
+  page (a slow 60 px swipe used to snap back). Swipes still do not wrap.
+  `main/ui.c`.
+- **Clock 16 -> 28 px.** The "wifi + mqtt" line is gone from the pages; a red
+  "no wifi" or "no mqtt" (only when a broker is configured) appears under
+  the clock when something is down. The full status moves to the planned
+  swipe-down panel. `main/ui.c/h`, `main/app_main.c`, `main/i18n.c/h`,
+  `sim/main.c`.
+- **The Climate page keeps its units** with the units toggle off (it has the
+  room). `main/ui.c`.
+- **VOC jump default 100 -> 150 points** and a longer "?" text: ordinary
+  activity, and the first day after the sensor's VOC learning restarts,
+  can move the index by 100 or more. Saved settings keep their value; the
+  maximum is 400. `main/alarm_config.h`, `main/webcfg.c`.
+- `APP_VERSION` is `1.7.3-fork.7`.
+
+#### Added
+
+- **Edge taps**: a tap in the left or right 70 px goes to the previous or
+  next page, wrapping round. Not when the tap wakes the screen, leaves the
+  idle view, or silences a ringing alarm. `main/ui.c`.
+- **"Reset alarm sound to defaults"** button in the web panel (fills in the
+  defaults; Save keeps them). `main/webcfg.c`.
+- `sim/swipe_test.c`: drives the real UI with a scripted finger (short,
+  quick, slow and long swipes, edge taps, wrap, alarm) on the headless build.
+
+#### Not done, on purpose
+
+- Tear-free sync on the panel's TE pin: the tearing only appeared with
+  `DISPLAY_PSRAM_BUFFER 0`, and the build is back at 1. Kept in the plan in
+  case the internal buffer comes back.
+
 ### [1.7.3-fork.6] - 2026-12-10
 
 First batch after the fork's first real build and flash (fork.5 built first

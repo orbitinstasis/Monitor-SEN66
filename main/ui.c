@@ -17,8 +17,16 @@
 
 // Diameter of the large rings. It used to be 322 to leave room at the top for
 // the time and network status; now those go INSIDE the ring, so the arc can go
-// almost to the edge. 380 leaves 43 px to the glass.
-#define RING_D 380
+// almost to the edge. fork.7: 380 -> 448 (owner, 10-12-2026: the case does not
+// cover the glass, and at 380 the 430 px charts poked out past the ends of
+// the arc). 448 leaves 9 px to the 466 px glass; keep it even (2 px rule).
+#define RING_D 448
+
+// fork.7: charts on the ring pages are 340 px wide (were 430). The chart band
+// is y = +55..+145; at y = +145 the arc's outer edge (radius 224) is
+// sqrt(224^2 - 145^2) = ~170 px from the centre, so a 340 px chart never
+// shows outside the ring. Pages without a ring (gases, climate) keep 430.
+#define RING_CHART_W 340
 
 // Usable space inside the ring: outer radius minus the arc thickness. All page
 // coordinates derive from this.
@@ -346,7 +354,7 @@ static void build_summary(lv_obj_t *tile)
     // 2x2 grid of secondary values. With the ring at 380 the free space has
     // radius 168, and at y=+101 there are 134 px each side, plenty of room to
     // spread them further apart than before.
-    static const int dx[4] = {-74, 74, -74, 74};
+    static const int dx[4] = {-84, 84, -84, 84}; // fork.7: +-74 -> +-84 (ring 448)
     static const int dy[4] = {8, 8, 68, 68};
     static const air_metric_t m[4] = {AIR_CO2, AIR_PM25, AIR_TEMP, AIR_HUM};
     for (int i = 0; i < 4; i++) {
@@ -361,7 +369,7 @@ static void build_co2(lv_obj_t *tile)
     // screen edge to edge and the ring and number are painted on top. The ring
     // covers it where it crosses, so the line seems to pass underneath and
     // come out at both edges.
-    chart_create(&s_co2_chart, &s_co2_ser, tile, 430, 90, 0x38bdf8);
+    chart_create(&s_co2_chart, &s_co2_ser, tile, RING_CHART_W, 90, 0x38bdf8);
     lv_obj_align(s_co2_chart, LV_ALIGN_CENTER, 0, 100);
 
     gauge_create(&s_g_co2, tile, RING_D, 22,
@@ -382,7 +390,7 @@ static void build_pm(lv_obj_t *tile)
     // The chart FIRST and full-bleed, so it sits below the ring. Only PM2.5:
     // it is the one that drives this page and the one that matters for health;
     // four nearly identical curves would say nothing.
-    chart_create(&s_pm_chart, &s_pm_ser, tile, 430, 90, PM_COL);
+    chart_create(&s_pm_chart, &s_pm_ser, tile, RING_CHART_W, 90, PM_COL);
     lv_obj_align(s_pm_chart, LV_ALIGN_CENTER, 0, 100);
 
     // Same visual grammar as CO2: ring and big number. They used to be four
@@ -397,7 +405,9 @@ static void build_pm(lv_obj_t *tile)
     s_pm_level = make_label(tile, &ui_font_22, 0xffffff);
     lv_obj_align(s_pm_level, LV_ALIGN_CENTER, 0, 22);
 
-    static const int dx[3] = {-95, 0, 95};
+    // fork.7: +-95 -> +-112, the wider ring leaves room (inner radius 202:
+    // at y = +86 the free half-width is ~176 px).
+    static const int dx[3] = {-112, 0, 112};
     static const air_metric_t pm_other[3] = {AIR_PM1, AIR_PM4, AIR_PM10};
     for (int i = 0; i < 3; i++) {
         lv_obj_t *row;
@@ -561,7 +571,7 @@ static void build_idle(lv_obj_t *scr)
 // amber, which is the colour the alerts already use.
 static void build_noise(lv_obj_t *tile)
 {
-    chart_create(&s_noise_chart, &s_noise_ser, tile, 430, 90, 0xfacc15);
+    chart_create(&s_noise_chart, &s_noise_ser, tile, RING_CHART_W, 90, 0xfacc15);
     lv_obj_align(s_noise_chart, LV_ALIGN_CENTER, 0, 100);
 
     gauge_create(&s_g_noise, tile, RING_D, 22, &ui_font_48, &ui_font_16);
@@ -576,11 +586,17 @@ static void build_chrome(lv_obj_t *scr)
 {
     // Time and network status INSIDE the ring, not above it: this is what lets
     // the arc grow to the edge without the text landing on the colour.
-    s_status_time = make_label(scr, &ui_font_16, 0xe2e8f0);
-    lv_obj_align(s_status_time, LV_ALIGN_CENTER, 0, -146);
+    // fork.7: the clock at 16 px was "so small it's basically useless"
+    // (owner): 28 px, a little higher. The ring at 448 leaves ~120 px of
+    // half-width at its top edge (-166), plenty for "00:00".
+    s_status_time = make_label(scr, &ui_font_28, 0xe2e8f0);
+    lv_obj_align(s_status_time, LV_ALIGN_CENTER, 0, -150);
 
-    s_status_net = make_label(scr, &ui_font_14, 0x475569);
-    lv_obj_align(s_status_net, LV_ALIGN_CENTER, 0, -124);
+    // fork.7: the network line is empty while everything is fine and shows a
+    // red "no wifi" / "no mqtt" only when something is down (owner: the full
+    // status moves to the swipe-down panel). Just under the bigger clock.
+    s_status_net = make_label(scr, &ui_font_14, 0xef4444);
+    lv_obj_align(s_status_net, LV_ALIGN_CENTER, 0, -122); // clear of the clock (to -133) and the page captions (from -110)
 
     // The battery goes at the bottom, in the gap the ring leaves free: there
     // it does not get in the way of any page and can be seen at a glance.
@@ -639,6 +655,74 @@ static void on_activity(lv_event_t *e)
     ui_wake();
 }
 
+// ------------------------------------------------------------ swipes, taps
+// fork.7 (owner, 10-12-2026): page changes felt slow (~0.6 s) and short or
+// quick swipes often snapped back to the same page.
+// - LVGL's scroll animation lasts 200-400 ms; every animated scroll of the
+//   tileview passes its lv_anim_t through LV_EVENT_SCROLL_BEGIN before it
+//   starts, so the duration is shortened there.
+// - LVGL snaps to the nearest page from the release point plus the predicted
+//   throw, so a short swipe goes back. If the finger moved at least
+//   SWIPE_MIN_PX sideways and the snap would stay on the same page, the
+//   animation is retargeted to the next page in that direction. Swipes do
+//   not wrap (owner dropped that); edge taps do.
+// - A tap (no drag) in the left or right EDGE_TAP_W px goes to the previous
+//   or next page, wrapping round. Ignored when the tap was the one that woke
+//   the screen, opened it from the idle view, or while the alarm rings (that
+//   tap silences it instead).
+#define SWIPE_ANIM_MS 180
+#define SWIPE_MIN_PX  35
+#define EDGE_TAP_W    70
+
+static lv_point_t s_press_pt;
+static bool s_press_ignored;   // the press woke the screen / idle view / alarm
+static bool s_alarm_on;        // banner visible (set by ui_set_alarm)
+
+static void on_tile_pressed(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *in = lv_indev_active();
+    if (in) lv_indev_get_point(in, &s_press_pt);
+    s_press_ignored = s_dimmed || s_idle_shown || s_alarm_on;
+}
+
+static void on_tile_clicked(lv_event_t *e)
+{
+    (void)e;
+    if (s_press_ignored || s_cols < 2) return;
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    int col;
+    if (p.x < EDGE_TAP_W) col = (s_cur_col + s_cols - 1) % s_cols;
+    else if (p.x >= SCR_W - EDGE_TAP_W) col = (s_cur_col + 1) % s_cols;
+    else return;
+    lv_tileview_set_tile_by_index(s_tv, (uint32_t)col, 0, LV_ANIM_ON);
+}
+
+static void on_scroll_begin(lv_event_t *e)
+{
+    lv_anim_t *a = lv_event_get_param(e);
+    if (!a) return; // a finger drag, not an animation
+    lv_anim_set_duration(a, SWIPE_ANIM_MS);
+
+    lv_indev_t *in = lv_indev_active();
+    if (!in || lv_indev_get_state(in) != LV_INDEV_STATE_RELEASED) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    const int dx = p.x - s_press_pt.x;
+    if (dx > -SWIPE_MIN_PX && dx < SWIPE_MIN_PX) return;
+
+    const int w = SCR_W;
+    // The animation scrolls to x = -end_value (see lv_obj_scroll_by).
+    const int target = (-a->end_value + w / 2) / w;
+    if (target != s_cur_col) return; // LVGL already goes to another page
+    const int next = s_cur_col + (dx < 0 ? 1 : -1);
+    if (next < 0 || next >= s_cols) return;
+    a->end_value = -(next * w);
+}
+
 // -------------------------------------------------------------------- api
 void ui_init(air_history_t *hist, const ui_config_t *cfg,
              void (*set_brightness)(uint8_t))
@@ -661,6 +745,7 @@ void ui_init(air_history_t *hist, const ui_config_t *cfg,
     lv_obj_set_style_border_width(s_tv, 0, 0);
     lv_obj_set_scrollbar_mode(s_tv, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_event_cb(s_tv, on_tile_change, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_tv, on_scroll_begin, LV_EVENT_SCROLL_BEGIN, NULL); // fork.7
 
     // Only enabled pages are created, in their natural order. Changing the
     // mask requires a restart (the web server restarts on save).
@@ -670,6 +755,8 @@ void ui_init(air_history_t *hist, const ui_config_t *cfg,
         if (!((s_cfg.pages_mask >> p) & 1)) continue;
         lv_obj_t *tile = lv_tileview_add_tile(s_tv, s_cols, 0, LV_DIR_HOR);
         lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(tile, on_tile_pressed, LV_EVENT_PRESSED, NULL); // fork.7
+        lv_obj_add_event_cb(tile, on_tile_clicked, LV_EVENT_CLICKED, NULL);
         switch (p) {
         case PAGE_SUMMARY: build_summary(tile); break;
         case PAGE_CO2:     build_co2(tile);     break;
@@ -818,10 +905,12 @@ void ui_update(const air_sample_t *s)
             break;
         case PAGE_CLIMATE: {
             fmt_value(buf2, sizeof(buf2), AIR_TEMP, s->v[AIR_TEMP]);
-            snprintf(buf, sizeof(buf), s_cfg.show_units ? "%s C" : "%s", buf2);
+            // The climate page keeps its units even with the units toggle off
+            // (owner, 10-12-2026): it has plenty of room for them.
+            snprintf(buf, sizeof(buf), "%s C", buf2);
             label_text(s_cl_temp, buf);
             fmt_value(buf2, sizeof(buf2), AIR_HUM, s->v[AIR_HUM]);
-            snprintf(buf, sizeof(buf), s_cfg.show_units ? "%s %%" : "%s", buf2);
+            snprintf(buf, sizeof(buf), "%s %%", buf2);
             label_text(s_cl_hum, buf);
             if (charts) {
                 chart_refresh_axis(s_cl_chart, s_cl_ser, AIR_TEMP, LV_CHART_AXIS_PRIMARY_Y);
@@ -834,19 +923,15 @@ void ui_update(const air_sample_t *s)
     }
 }
 
-void ui_set_status(const char *time_str, bool wifi, bool mqtt, const char *msg,
-                   int bat_pct, bool charging, bool usb)
+void ui_set_status(const char *time_str, bool wifi, bool mqtt, bool mqtt_configured,
+                   const char *msg, int bat_pct, bool charging, bool usb)
 {
     if (!s_status_time) return;
     label_text(s_status_time, time_str ? time_str : "");
 
-    char net[32];
-    snprintf(net, sizeof(net), "%s%s%s",
-             wifi ? "wifi" : T(STR_NO_WIFI),
-             (wifi && mqtt) ? " + " : "",
-             (wifi && mqtt) ? "mqtt" : "");
+    // fork.7: only problems are shown, in red (set in build_chrome).
+    const char *net = !wifi ? T(STR_NO_WIFI) : (mqtt_configured && !mqtt) ? T(STR_NO_MQTT) : "";
     label_text(s_status_net, net);
-    text_color(s_status_net, col(wifi ? (mqtt ? 0x22c55e : 0x94a3b8) : 0x64748b));
 
     label_text(s_status_msg, msg ? msg : "");
 
@@ -955,6 +1040,7 @@ void ui_set_alarm(bool ringing, const char *reason)
         lv_obj_align(s_alarm_banner, LV_ALIGN_CENTER, 0, -80);
     }
     if (!reason) reason = "";
+    s_alarm_on = ringing; // fork.7: a tap while it rings silences, not pages
     // Redraw only when something changed: the ringing state or (fork.6) the
     // reason text, which can arrive a tick after the ring starts.
     if ((int8_t)ringing == last && strcmp(reason, last_reason) == 0) return;

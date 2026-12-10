@@ -10,8 +10,8 @@ typedef struct { lv_color_t color; } lv_chart_series_t;
 typedef enum { LV_CHART_AXIS_PRIMARY_Y=0, LV_CHART_AXIS_SECONDARY_Y=1 } lv_chart_axis_t;
 typedef enum { LV_CHART_TYPE_LINE=1 } lv_chart_type_t; typedef enum { LV_CHART_UPDATE_MODE_SHIFT=0 } lv_chart_update_mode_t;
 typedef enum { LV_ALIGN_CENTER=9, LV_ALIGN_BOTTOM_MID=5, LV_ALIGN_OUT_BOTTOM_MID=15 } lv_align_t;
-typedef enum { LV_ANIM_OFF=0 } lv_anim_enable_t; typedef enum { LV_DIR_HOR=3 } lv_dir_t;
-typedef enum { LV_EVENT_PRESSED=1, LV_EVENT_VALUE_CHANGED=35 } lv_event_code_t;
+typedef enum { LV_ANIM_OFF=0, LV_ANIM_ON=1 } lv_anim_enable_t; typedef enum { LV_DIR_HOR=3 } lv_dir_t;
+typedef enum { LV_EVENT_PRESSED=1, LV_EVENT_CLICKED=7, LV_EVENT_SCROLL_BEGIN=10, LV_EVENT_VALUE_CHANGED=35 } lv_event_code_t;
 typedef enum { LV_OBJ_FLAG_HIDDEN=1, LV_OBJ_FLAG_CLICKABLE=2, LV_OBJ_FLAG_SCROLLABLE=16 } lv_obj_flag_t;
 typedef enum { LV_SCROLLBAR_MODE_OFF=0 } lv_scrollbar_mode_t; typedef enum { LV_TEXT_ALIGN_CENTER=2 } lv_text_align_t;
 #define LV_PART_MAIN 0x000000u
@@ -57,5 +57,15 @@ typedef enum { LV_FLEX_ALIGN_START=0, LV_FLEX_ALIGN_END=1, LV_FLEX_ALIGN_CENTER=
 void lv_obj_set_flex_flow(lv_obj_t*,lv_flex_flow_t);
 void lv_obj_set_flex_align(lv_obj_t*,lv_flex_align_t,lv_flex_align_t,lv_flex_align_t);
 void lv_obj_set_style_pad_column(lv_obj_t*,int32_t,lv_style_selector_t);
+// fork.7 (LVGL 9.5: lv_area.h, lv_indev.h, lv_anim.h, lv_event.h)
+typedef struct { int32_t x; int32_t y; } lv_point_t;
+typedef struct _lv_indev_t lv_indev_t;
+typedef enum { LV_INDEV_STATE_RELEASED=0, LV_INDEV_STATE_PRESSED=1 } lv_indev_state_t;
+lv_indev_t *lv_indev_active(void);
+void lv_indev_get_point(const lv_indev_t*,lv_point_t*);
+lv_indev_state_t lv_indev_get_state(const lv_indev_t*);
+typedef struct { void *var; int32_t start_value; int32_t current_value; int32_t end_value; int32_t duration; } lv_anim_t;
+void lv_anim_set_duration(lv_anim_t*,uint32_t);
+void *lv_event_get_param(lv_event_t*);
 lv_obj_t *lv_screen_active(void); lv_obj_t *lv_tileview_add_tile(lv_obj_t*,uint8_t,uint8_t,lv_dir_t); lv_obj_t *lv_tileview_create(lv_obj_t*);
 lv_obj_t *lv_tileview_get_tile_active(lv_obj_t*); void lv_tileview_set_tile_by_index(lv_obj_t*,uint32_t,uint32_t,lv_anim_enable_t);

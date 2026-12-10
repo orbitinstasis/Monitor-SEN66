@@ -31,6 +31,7 @@ typedef enum {
     STR_ALARM_HIGH,        // "%s high" (fork.6, contains a %s)
     STR_ALARM_JUMP,        // "VOC jump" (fork.6)
     STR_TAP_SILENCE,       // "tap to silence" (fork.6, banner second line)
+    STR_NO_MQTT,           // "no mqtt" (fork.7, status line)
     STR_COUNT,
 } str_id_t;
 
