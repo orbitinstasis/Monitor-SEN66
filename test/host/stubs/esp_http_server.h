@@ -12,6 +12,7 @@ typedef enum { HTTPD_400_BAD_REQUEST=400, HTTPD_404_NOT_FOUND=404, HTTPD_500_INT
 #define HTTPD_RESP_USE_STRLEN -1
 #define HTTPD_SOCK_ERR_TIMEOUT -3
 esp_err_t httpd_start(httpd_handle_t*, const httpd_config_t*);
+esp_err_t httpd_stop(httpd_handle_t);
 esp_err_t httpd_register_uri_handler(httpd_handle_t, const httpd_uri_t*);
 esp_err_t httpd_req_get_url_query_str(httpd_req_t*, char*, size_t);
 esp_err_t httpd_query_key_value(const char*, const char*, char*, size_t);

@@ -49,9 +49,9 @@ for them and the files touched are in the [Changelog](#changelog) at the end.
 ## What it does
 
 - Measures **nine quantities** with a single sensor: CO₂, PM1.0 / PM2.5 /
-  PM4.0 / PM10, VOC index, NOx index, temperature and humidity. A tenth,
-  noise, comes from the board's microphones.
-- **Six pages** on a round AMOLED screen, plus an idle view that shows
+  PM4.0 / PM10, VOC index, NOx index, temperature and humidity. (Upstream's
+  tenth, noise from the board's microphones, was removed in fork.10.)
+- **Five pages** on a round AMOLED screen, plus an idle view that shows
   everything at a glance.
 - **Appears in Home Assistant automatically** via MQTT discovery, and also
   works with **HomeKit** through Homebridge ([guide](docs/HOMEBRIDGE.md)).
@@ -181,7 +181,6 @@ reasoning behind it.
 | NOx index | 150 / 100 | no | "Poor" band here; not a main 3D printing emission |
 | Temperature | 28 / 27 °C | no | Comfort, not pollution |
 | Humidity | 70 / 65 % | no | Long periods above ~70 % encourage mould |
-| Noise | 75 / 70 dB | no | Unweighted, instantaneous; unreliable below ~50 dB |
 
 Plus a **VOC jump** alert (on by default): it triggers when the VOC index
 rises a set number of points above its lowest value in a time window (default
@@ -235,7 +234,7 @@ API: `POST /api/silence`, `POST /api/snooze?min=N` (0 cancels; without
 `alarm_reason`. In `GET/POST /api/settings`
 and the backup, each rule is `rule_<key>_en`, `rule_<key>_on`,
 `rule_<key>_off` with `<key>` one of `pm1 pm25 pm4 pm10 humidity temperature
-voc nox co2 noise`; the rest are `alarm_voc_rise_en`, `alarm_voc_rise`,
+voc nox co2`; the rest are `alarm_voc_rise_en`, `alarm_voc_rise`,
 `alarm_voc_rise_min`, `alarm_beep_on_ms`, `alarm_beep_off_ms`,
 `alarm_beep_hz`, `alarm_ring_s`, `alarm_snooze_min`, `alarm_quiet_min`,
 `alarm_volume`. Backups
@@ -282,6 +281,23 @@ only included in backups made "with passwords".
 
 API: `POST /api/tapo?do=on|off|status` returns `{"ok":..,"on":..,"msg":".."}`.
 
+## Printer monitoring (Bambu Lab cloud, fork.10)
+
+Off by default. In the web panel, **Printer: settings**: tick **Printer
+monitoring**, choose the region, **Save and restart**. Then sign in: email and
+password, **Send code**, type the code Bambu emails (or your authenticator
+code) and **Sign in**. The password goes only to Bambu over HTTPS and is not
+stored; the device keeps the access token. Choose the printer if you have
+more than one. **Printer: right now** then shows the live status. Status
+only: the monitor never sends the printer a command. Turning the master
+switch off closes every connection to Bambu.
+
+## Sleep
+
+**Sleep** (web Maintenance card or the swipe-down panel) shows only the clock
+and the date and switches off the sensor, WiFi, the web page, Home Assistant
+and the printer connection; there are no alarms. Touch the screen to wake it.
+
 ## History in the web panel
 
 The **History** card shows a chart of any metric over the last 1 to 24 hours,
@@ -292,7 +308,7 @@ lost on restart. For longer history use Home Assistant (below).
 The CSV comes from `GET /api/history?span=<minutes>` (5 to 1440; add
 `&download=1` for a file download). Columns: local time, Unix epoch, then one
 column per metric (`pm1, pm25, pm4, pm10, humidity, temperature, voc, nox,
-co2, noise`). Minutes with no data are skipped.
+co2`). Minutes with no data are skipped.
 
 ## Home Assistant
 
@@ -308,9 +324,8 @@ On connect, the firmware publishes retained discovery messages to
 with 11 entities**: the nine from the sensor, the overall air quality level
 and the WiFi signal as a diagnostic.
 
-**Noise** appears as one more entity, with class `sound_pressure` and in dB.
-Not in HomeKit: it has no concept of sound level, so there it is a threshold
-binary sensor (see [docs/HOMEBRIDGE.md](docs/HOMEBRIDGE.md)).
+Upstream also published a **noise** entity; this fork removed the sound meter
+(fork.10), so it is not sent.
 
 **With a battery connected, 4 more appear**, also as diagnostics: charge in %,
 cell voltage in mV, and two binary sensors for *charging* and *USB power*. If
@@ -425,7 +440,6 @@ were on.
 | Particulates | PM2.5 large with a ring; PM1.0 / PM4.0 / PM10 below; all four curves behind, tap a value to bring its curve forward (fork.9) |
 | Gases | VOC and NOx indices in two rings |
 | Climate | Temperature and humidity, with both curves overlaid on their own scales |
-| Noise | Level in dB with a 30–90 ring and a chart; see the calibration notes |
 
 On AMOLED black is a pixel turned off, so the black background costs nothing
 and dimming on inactivity really saves power.
@@ -501,7 +515,7 @@ Useful options:
 
 Network and MQTT, name in HA, language, time zone and NTP, normal and dimmed
 brightness, time until dimming, visible pages, chart time window, temperature
-correction, altitude, CO₂ automatic self-calibration, noise calibration, and
+correction, altitude, CO₂ automatic self-calibration, and
 the **sound alerts** (a rule per reading, the VOC jump, the volume and the
 alarm sound; see [Sound alerts](#sound-alerts)), and the fan smart plug (see
 [Fan smart plug](#fan-smart-plug-tp-link-tapo)).
@@ -564,6 +578,9 @@ untrustworthy devices, this is an open door. Never expose it to the internet.
   disable it and do a forced recalibration outdoors.
 
 ### The sound meter
+
+**Removed in fork.10** (owner: no use for it). The notes below are
+upstream's, kept for reference.
 
 The board has **two microphones**, which do not hang off the ES8311 (that one
 is output only) but off a separate **ES7210** at `0x40`. Noise comes in as one
@@ -747,7 +764,8 @@ main/
   tapo_klap.c     the plug's KLAP encryption (fork)
   settings.c      persistence in NVS
   sound.c         speaker (ES8311)
-  mic.c           microphones (ES7210) for the noise level
+  bambu.c         Bambu Lab cloud: sign-in, printer list, MQTT status (fork.10)
+  bambu_proto.c   Bambu reply/report parsing, no ESP-IDF (fork.10)
   rtc_pcf85063.c  RTC (real time without a network)
 sim/              SDL2 simulator that reuses air.c, history.c and ui.c
 test/             host tests: test_alarm.c, and host/run.sh (fork)
@@ -841,6 +859,133 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 at version **1.7.3** (`main/version.h`), taken as a source snapshot (ZIP, no
 git history) in December 2026. To see exactly what this fork changed, diff
 against upstream 1.7.3.
+
+### [1.7.3-fork.10] - 2026-12-11
+
+Agreed with the owner on 10-12-2026 (CLAUDE.md, Handoff). Built and checked
+on a PC only (host tests, headless simulator, `ui.c` against real LVGL 9.5);
+**not compiled with ESP-IDF and not flashed.** Delete `sdkconfig` once before
+building (new mbedTLS settings).
+
+#### Added
+- **Swipe-down panel opens from the top two thirds** of the screen (the drag
+  may start anywhere above y = +80 from the centre, was above -60) and
+  **closes itself after 20 s** without a touch. A drag that ends up more
+  sideways than down is treated as a page swipe (the panel springs back), so
+  a wobbly page swipe near the middle does not open it. Opening it silences
+  a ringing alarm at once. Why: owner, after the fork.9.1 test.
+  Files: `main/ui.c`, `main/ui.h`, `main/app_main.c`.
+- **Panel status** adds battery voltage, uptime and the date of the last fan
+  clean, in 14 px to fit; **Clean fan** button (same request path as the web
+  button: `fanclean_request()`); **Sleep** button. Files: `main/ui.c`,
+  `main/app_main.c`, `main/i18n.c/.h` (new strings).
+- **Fan plug in the panel**: on every opening a background task (created on
+  demand, 6 KB stack, deletes itself; never the LVGL task or the web server)
+  asks the plug for its state. Shows "checking...", then on / off with a
+  "Turn plug off/on" button, or "no answer" with "Check again". **`tapo_run()`
+  is now serialised by a mutex** (the web page and the panel can call it at
+  once; before, they would have shared one KLAP session and corrupted it), and
+  remembers the last known state (`tapo_last()`, `tapo_busy()`). Call
+  `tapo_init()` at boot. The printer automation does not exist yet; when it
+  does (phase 1b) the manual button must win until the next print event.
+  Files: `main/tapo.c/.h`, `main/app_main.c`, `main/ui.c/.h`.
+- **Sleep mode** (web Maintenance card and panel): the screen shows only the
+  time, the date and "Sleeping: tap to wake" (clock-mode brightness; on
+  battery black after 3 min, the first tap lights it, the next wakes it). The
+  SEN66 stops measuring (VOC state saved first; its fan stops), MQTT, the
+  printer connection, the web server and WiFi stop, no alarms. Only a touch
+  wakes it (agreed: no web wake). On waking, WiFi, the web server, MQTT and
+  the printer connection come back and the sensor restarts (VOC/NOx read 0
+  for ~45 s, shown as no reading). Everything runs in `sensor_task` (its
+  stack 4 KB -> 6 KB for this). `net_stop()/net_resume()` ignore the
+  disconnect events while stopped (no retries, no setup portal);
+  `webcfg_stop()`; `POST /api/sleep`. Files: `main/app_main.c`, `main/net.c/.h`,
+  `main/webcfg.c/.h`, `main/ui.c/.h`, `main/bambu.c`.
+- **Web history**: the time axis runs from the first data point to now and
+  grows until it reaches the chosen period (a fresh boot is no longer a
+  squashed line at the right edge); y-axis numbers with gridlines when every
+  ticked reading has the same unit; hover (mouse) or tap (touch) shows every
+  ticked reading at that minute, with a marker on each line. File:
+  `main/webcfg.c` (page JavaScript).
+- **Boot memory report**: a "memory:" log line after each subsystem with the
+  change in free internal heap, the largest free block and free PSRAM
+  (settings, display, RTC/PMU/sound, sensor, screen, WiFi, web server, MQTT,
+  printer monitoring, sensor task), one more 30 s after boot, and on entering
+  and leaving sleep. The web "Right now" table shows free internal memory
+  (now and lowest since boot). Files: `main/app_main.c`, `main/webcfg.c`.
+- **Bambu Lab printer monitoring, phase 1a** (cloud only; web page only; no
+  screen page, no fan automation, no chimes yet). Web "Printer: right now"
+  card (state, progress ring, file, layer, time left and finish time, nozzle
+  temperatures (both nozzles on an X2D/H2D), bed, chamber, speed, every AMS
+  unit with its slots and humidity, printer alerts (HMS codes and print
+  error), connection and report age) and "Printer: settings" (master switch
+  `printer_monitoring`, off by default; region; sign-in with email +
+  password, then the emailed code, or a two-factor app code; sign out;
+  printer list and choice). Per the approved mockup, without the filament
+  percentages. The password goes only to `api.bambulab.com` over HTTPS with
+  the certificate checked (ESP-IDF bundle) and is never stored; the access
+  token is kept under its own NVS key (`bambu_tok`), the MQTT user name
+  (`u_<uid>`, from the token or `/my/preference`) and the chosen printer in
+  the settings. A background task keeps a TLS MQTT session to
+  `us.mqtt.bambulab.com:8883` (China: `cn.`), subscribes to
+  `device/<serial>/report`, asks for a full status (`pushall`) on connecting
+  and whenever no report arrived for 3 minutes (so a printer switched on a day
+  later is noticed within minutes), reconnects with a back-off of 5 s
+  doubling to 5 min, and stops retrying if the broker refuses the token (the
+  page then asks to sign in again). Reports are reassembled from MQTT pieces
+  in PSRAM and merged as deltas; every cJSON allocation goes to PSRAM
+  (`cJSON_InitHooks`). Status only: nothing but `pushall` is ever sent to the
+  printer. PrintSphere v1.7.9 was read as a protocol reference only; no code
+  copied. New settings fields appended at the end of `settings_t`
+  (`printer_monitoring`, `bambu_region`, `bambu_email`, `bambu_user`,
+  `bambu_serial`). `sdkconfig.defaults`: mbedTLS allocates in PSRAM, dynamic
+  buffers, 16 KB in / 4 KB out records, CA bundle (common CAs). Files: new
+  `main/bambu.c/.h`, `main/bambu_proto.c/.h`; `main/webcfg.c`,
+  `main/settings.c/.h`, `main/app_main.c`, `main/CMakeLists.txt`,
+  `sdkconfig.defaults`.
+
+#### Removed
+- **Microphones and the noise feature, fully** (owner: "totally useless"):
+  `mic.c/.h` and `fork_features.h` deleted (delete them from the repo too:
+  `git rm main/mic.c main/mic.h main/fork_features.h`), the noise page,
+  the idle-view noise value, the noise alarm rule, the noise calibration
+  field, noise in the history and CSV, the Home Assistant noise sensor, the
+  `mic` fields of `/api/state`. The speaker's I2S channel now only runs while
+  a sound plays. **Kept for the settings layout:** `AIR_NOISE` in
+  `air_metric_t` (new `air_metric_in_use()` skips it), `noise_offset_db` and
+  the noise rule in `settings_t`, and bit 5 of `pages_mask` (reserved).
+  `UI_PAGE_COUNT` and `SETTINGS_PAGES` 6 -> 5; a saved default page 5 becomes
+  the summary. Files: `main/air.h`, `main/ui.c/.h`, `main/app_main.c`,
+  `main/webcfg.c`, `main/ha_mqtt.c`, `main/sound.c/.h`, `main/settings.c/.h`,
+  `main/i18n.c/.h`, `main/CMakeLists.txt`, `sim/main.c`.
+
+#### Tests
+- `test/host/run.sh`: Tapo with two threads at once (fails without the
+  mutex, checked); Bambu: the real `bambu.c` and `bambu_proto.c` against
+  `fake_bambu.py` (an independent fake of the cloud API) and an esp-mqtt
+  recorder: password, emailed-code and two-factor sign-ins, wrong password and
+  code, opaque token, printer list, the session (TLS settings, user and
+  token, subscribe and pushall, reports in pieces, pushall after 3 min of
+  silence, back-off 5 s to 5 min, WiFi loss, sleep, refused token, sign out,
+  master switch), a check that the password only ever appears in a password
+  sign-in, and a 3000-report parser fuzz under AddressSanitizer/UBSan; web
+  page: history axes and readout, printer card and sign-in JavaScript, sleep
+  and printer endpoints.
+- `sim/build_headless/swipe_test`: 72 checks (34 new: opening zone, sideways
+  release, 20 s auto-close and touch reset, plug and clean buttons, sleep
+  view, wake, battery black in sleep).
+
+#### Not verified here
+- Nothing in this batch has been compiled with ESP-IDF. Most likely spots:
+  `bambu.c` (esp-mqtt and esp_http_client config fields, `esp_crt_bundle.h`),
+  `app_main.c` (`portMUX_TYPE`, sleep sequence), `net.c` (`esp_wifi_stop`
+  and the event handler while stopped).
+- The real Bambu cloud: whether it accepts this client's headers
+  (User-Agent `MonitorSEN66/<version>`; PrintSphere sends its own name too),
+  the exact X2D report fields, the two-factor flow, and whether the CA bundle
+  "common" set covers Bambu's certificates (PrintSphere uses the same set).
+- Memory with the TLS session up: watch the "memory:" lines.
+- Sleep and wake on the device, and the panel layout on the real panel.
 
 ### [1.7.3-fork.9.1] - 2026-12-10
 

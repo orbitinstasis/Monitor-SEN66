@@ -15,7 +15,6 @@ typedef enum { LANG_ES = 0, LANG_EN, LANG_DE, LANG_COUNT } lang_t;
 typedef enum {
     STR_PAGE_GASES,        // "Gases"
     STR_PAGE_CLIMATE,      // "Climate"
-    STR_PAGE_NOISE,        // "Noise"
     STR_ALL_OK,            // "all clear"
     STR_DRIVEN_BY,         // "driven by %s"  (contains a %s)
     STR_WAITING,           // "waiting for data"
@@ -60,6 +59,22 @@ typedef enum {
     STR_P_TEXT_NORMAL,     // "Text: normal"
     STR_P_TEXT_LARGE,      // "Text: large"
     STR_P_TEXT_RESTART,    // "Restart to apply"
+    // fork.10
+    STR_P_UPTIME,          // "Up"
+    STR_P_FAN_CLEANED,     // "Fan cleaned"
+    STR_P_NEVER,           // "never"
+    STR_P_CLEAN_FAN,       // "Clean fan"
+    STR_P_CLEANING,        // "Cleaning..."
+    STR_P_SLEEP,           // "Sleep"
+    STR_P_PLUG,            // "Fan plug"
+    STR_P_PLUG_CHECKING,   // "checking..."
+    STR_P_PLUG_ON,         // "on"
+    STR_P_PLUG_OFF,        // "off"
+    STR_P_PLUG_NO_ANSWER,  // "no answer"
+    STR_P_PLUG_TURN_ON,    // "Turn plug on"
+    STR_P_PLUG_TURN_OFF,   // "Turn plug off"
+    STR_P_PLUG_RETRY,      // "Check again"
+    STR_SLEEP_HINT,        // "Sleeping - tap to wake"
     STR_COUNT,
 } str_id_t;
 

@@ -1,5 +1,4 @@
 #include "ha_mqtt.h"
-#include "fork_features.h"
 #include "net.h"
 #include "pmu_axp2101.h"
 #include "settings.h"
@@ -31,7 +30,6 @@ static const char *device_class(air_metric_t m)
     case AIR_HUM:  return "humidity";
     case AIR_TEMP: return "temperature";
     case AIR_CO2:  return "carbon_dioxide";
-    case AIR_NOISE: return "sound_pressure";
     default:       return "";
     }
 }
@@ -179,7 +177,7 @@ static void publish_discovery(void)
         return;
     }
     for (int m = 0; m < AIR_METRIC_COUNT; m++) {
-        if (m == AIR_NOISE && !FEATURE_MICROPHONE) continue; // no sound meter
+        if (!air_metric_in_use((air_metric_t)m)) continue; // fork.10: no sound meter
         publish_discovery_one((air_metric_t)m);
     }
     publish_discovery_extras();
@@ -283,7 +281,7 @@ void ha_mqtt_publish(const air_sample_t *s)
     for (int m = 0; m < AIR_METRIC_COUNT; m++) {
         // Metrics without data are omitted: HA keeps the last known value
         // instead of showing "unknown" while the sensor warms up.
-        if (isnan(s->v[m])) continue;
+        if (isnan(s->v[m]) || !air_metric_in_use((air_metric_t)m)) continue;
         n += snprintf(json + n, sizeof(json) - n, "%s\"%s\":%.*f",
                       n > 1 ? "," : "", air_metric_key((air_metric_t)m),
                       air_metric_decimals((air_metric_t)m), s->v[m]);

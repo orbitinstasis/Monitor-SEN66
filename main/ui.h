@@ -13,7 +13,7 @@
 #include "air.h"
 #include "history.h"
 
-#define UI_PAGE_COUNT 6
+#define UI_PAGE_COUNT 5 // fork.10: noise page removed (pages_mask bit 5 reserved)
 
 typedef struct {
     uint16_t page_dwell_s;     // UNUSED: automatic rotation was removed,
@@ -25,7 +25,6 @@ typedef struct {
     uint8_t brightness;        // 1..255
     uint8_t night_brightness;
     uint16_t screen_timeout_s; // 0 = never dim
-    bool show_idle_noise;      // show the noise value on the idle view (fork)
     bool show_units;           // units next to the readings (fork.6)
     uint8_t brightness_min;    // floor for the panel's brightness slider (fork.8)
     uint8_t clock_brightness;  // clock mode level; it never dims (fork.9)
@@ -93,7 +92,24 @@ typedef struct {
     void (*restart)(void);
     void (*clock_brightness_changed)(uint8_t level); // fork.9, slider released
     void (*large_text_changed)(bool large);          // fork.9: save, then restart
+    // fork.10. All called from the LVGL task: they must only set flags or
+    // queue work, never block (no Tapo, NVS or WiFi calls in them).
+    void (*opened)(void);        // the panel has just opened (silence, check plug)
+    void (*plug_check)(void);    // "Check again"
+    void (*plug_set)(bool on);   // "Turn plug on/off"
+    void (*fan_clean)(void);     // "Clean fan"
+    void (*sleep)(void);         // "Sleep" (the sleep view is already showing)
+    void (*wake)(void);          // tap on the sleep view (it is already hidden)
 } ui_panel_cb_t;
+
+// fork.10: fan plug state as the panel shows it
+typedef enum {
+    UI_PLUG_NONE = 0,    // no plug configured: "not set", no button
+    UI_PLUG_CHECKING,    // a request is in progress: no button
+    UI_PLUG_ON,          // button "Turn plug off"
+    UI_PLUG_OFF,         // button "Turn plug on"
+    UI_PLUG_NO_ANSWER,   // button "Check again"
+} ui_plug_t;
 
 typedef struct {
     bool wifi;
@@ -105,6 +121,12 @@ typedef struct {
     int bat_pct;               // -1 = no battery
     bool charging, usb;
     uint32_t snooze_left_s;    // 0 = not snoozed
+    // fork.10
+    uint16_t bat_mv;           // battery voltage, 0 = unknown / no battery
+    uint32_t uptime_s;
+    const char *fan_clean;     // date of the last fan clean, "" = never/unknown
+    bool fan_cleaning;         // a fan clean is running or queued
+    ui_plug_t plug;
 } ui_panel_info_t;
 
 void ui_set_panel_callbacks(const ui_panel_cb_t *cb);
@@ -139,3 +161,15 @@ int ui_debug_pm_focus(void);
 
 size_t ui_backdrop_bytes(void);
 bool ui_set_backdrop_buffer(void *buf, size_t len);
+
+// ---------------------------------------------------------------- fork.10
+// Sleep view: the clock view with only the time, the date and "tap to wake"
+// (no readings). Shown by the panel's Sleep button (which then calls
+// cb.sleep) or from code (web Sleep button). While it shows, the panel
+// cannot be opened and the alarm banner stays hidden. A tap hides it and
+// calls cb.wake. Brightness as clock mode (black after 3 min on battery; the
+// first tap then only lights it).
+void ui_sleep_show(bool on);
+bool ui_sleep_is_on(void);
+// Panel auto-close: seconds without a touch before an open panel closes.
+#define UI_PANEL_AUTOCLOSE_S 20

@@ -13,7 +13,6 @@ static lang_t s_lang = LANG_EN;
 static const char *const TBL[STR_COUNT][LANG_COUNT] = {
     [STR_PAGE_GASES]     = {"Gases", "Gases", "Gase"},
     [STR_PAGE_CLIMATE]   = {"Clima", "Climate", "Klima"},
-    [STR_PAGE_NOISE]     = {"Ruido", "Noise", "Lärm"},
     [STR_ALL_OK]         = {"todo en orden", "all clear", "alles in Ordnung"},
     [STR_DRIVEN_BY]      = {"manda el %s", "driven by %s", "bestimmt durch %s"},
     [STR_WAITING]        = {"esperando datos", "waiting for data", "warte auf Daten"},
@@ -61,6 +60,22 @@ static const char *const TBL[STR_COUNT][LANG_COUNT] = {
     [STR_P_TEXT_NORMAL]  = {"Texto: normal", "Text: normal", "Text: normal"},
     [STR_P_TEXT_LARGE]   = {"Texto: grande", "Text: large", "Text: groß"},
     [STR_P_TEXT_RESTART] = {"Toca: reinicia", "Tap: restarts", "Tippen: Neustart"},
+    // fork.10 (panel buttons are ~84 px wide: keep them short)
+    [STR_P_UPTIME]       = {"Encendido", "Up", "Laufzeit"},
+    [STR_P_FAN_CLEANED]  = {"Vent. limpio", "Fan cleaned", "Lüfter gereinigt"},
+    [STR_P_NEVER]        = {"nunca", "never", "nie"},
+    [STR_P_CLEAN_FAN]    = {"Limpiar", "Clean fan", "Reinigen"},
+    [STR_P_CLEANING]     = {"Limpiando", "Cleaning", "Reinigt"},
+    [STR_P_SLEEP]        = {"Dormir", "Sleep", "Schlafen"},
+    [STR_P_PLUG]         = {"Enchufe", "Fan plug", "Steckdose"},
+    [STR_P_PLUG_CHECKING]= {"comprobando...", "checking...", "prüfe..."},
+    [STR_P_PLUG_ON]      = {"encendido", "on", "an"},
+    [STR_P_PLUG_OFF]     = {"apagado", "off", "aus"},
+    [STR_P_PLUG_NO_ANSWER] = {"sin respuesta", "no answer", "keine Antwort"},
+    [STR_P_PLUG_TURN_ON] = {"Encender", "Turn plug on", "Einschalten"},
+    [STR_P_PLUG_TURN_OFF]= {"Apagar", "Turn plug off", "Ausschalten"},
+    [STR_P_PLUG_RETRY]   = {"Reintentar", "Check again", "Erneut prüfen"},
+    [STR_SLEEP_HINT]     = {"Dormido: toca para despertar", "Sleeping: tap to wake", "Schlafmodus: tippen zum Wecken"},
 };
 
 // The five levels. In German "MÄSSIG" has an umlaut and is the correct word:

@@ -34,7 +34,7 @@ void settings_defaults(settings_t *s)
     s->night_brightness = 20;
     s->screen_timeout_s = 0;      // always on by default: it is a monitor
     s->page_dwell_s = 12;
-    s->pages_mask = (1 << SETTINGS_PAGES) - 1;
+    s->pages_mask = (1 << SETTINGS_PAGES) - 1; // fork.10: 0x1F (no noise page)
     s->chart_span_min = 60;
     s->temp_offset_dc = 0;
     s->altitude_m = 0;
@@ -105,6 +105,8 @@ void settings_sanitize_display(settings_t *s)
     // to be very dim).
     if (s->clock_brightness < 1) s->clock_brightness = 1;
     if (s->default_page > SETTINGS_PAGE_CLOCK) s->default_page = 0;
+    // fork.10: the noise page (5) is gone
+    if (s->default_page >= SETTINGS_PAGES && s->default_page != SETTINGS_PAGE_CLOCK) s->default_page = 0;
 }
 
 esp_err_t settings_load(void)
@@ -137,10 +139,6 @@ esp_err_t settings_load(void)
             ESP_LOGI(TAG, "settings from an earlier version (%u of %u bytes):"
                           " the new fields keep their defaults",
                      (unsigned)len, (unsigned)sizeof(tmp));
-            // The noise page is new. Anyone who had ALL pages enabled (mask
-            // 31, the five there were then) wants them all, so it is added;
-            // anyone who had removed one is respected.
-            if (tmp.pages_mask == 0x1F) tmp.pages_mask = (1 << SETTINGS_PAGES) - 1;
         }
         // Settings saved before the alarm rule table existed (upstream, or an
         // earlier build): carry the old CO2 alarm over to the CO2 rule. The
@@ -196,6 +194,41 @@ esp_err_t settings_save_voc_state(const void *state, size_t len)
     esp_err_t err = nvs_set_blob(h, NVS_KEY_VOC, state, len);
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
+    return err;
+}
+
+// fork.10
+#define NVS_KEY_BAMBU "bambu_tok"
+
+esp_err_t settings_save_bambu_token(const char *token)
+{
+    nvs_handle_t h;
+    ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READWRITE, &h), TAG, "open");
+    esp_err_t err;
+    if (!token || !token[0]) {
+        err = nvs_erase_key(h, NVS_KEY_BAMBU);
+        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    } else {
+        err = nvs_set_blob(h, NVS_KEY_BAMBU, token, strlen(token) + 1);
+    }
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
+esp_err_t settings_load_bambu_token(char *out, size_t len)
+{
+    if (!len) return ESP_ERR_INVALID_ARG;
+    out[0] = '\0';
+    nvs_handle_t h;
+    ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READONLY, &h), TAG, "open");
+    size_t got = len;
+    esp_err_t err = nvs_get_blob(h, NVS_KEY_BAMBU, out, &got);
+    nvs_close(h);
+    if (err == ESP_OK && (got == 0 || out[got - 1] != '\0')) {
+        out[0] = '\0';
+        return ESP_ERR_INVALID_SIZE;
+    }
     return err;
 }
 

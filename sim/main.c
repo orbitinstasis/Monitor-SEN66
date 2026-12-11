@@ -8,6 +8,8 @@
 //   ./sen66_sim --offset 700           moves the virtual clock forward (cycle phase)
 //   ./sen66_sim --shots dir 5          dumps 5 BMP captures into dir and exits
 //   PANEL=1 (or PANEL=about) ./sen66_sim ...      opens the swipe-down panel (fork.8)
+//   PLUG=on|off|noanswer|checking|none            fan plug state in the panel (fork.10)
+//   SLEEP=1 ./sen66_sim ...                       shows the sleep view (fork.10)
 //   BANNER="CO2 high: 1250 ppm" ./sen66_sim ...   shows the alarm banner (fork.6);
 //                                      with --shots it also saves top_N.bmp, the
 //                                      top layer (banner) with alpha, to overlay
@@ -62,8 +64,6 @@ static void synth(air_sample_t *s, long t, int scenario)
     s->v[AIR_HUM] = 46.0f + 9.0f * sinf(t / 2400.0f) + 6.0f * spike;
     s->v[AIR_TEMP] = 22.2f + 1.6f * sinf(t / 3600.0f) + 0.8f * spike;
     s->v[AIR_VOC] = voc;
-    // Noise: home floor plus kitchen bustle, with fast variation.
-    s->v[AIR_NOISE] = 38.0f + 16.0f * spike * bias + 4.0f * sinf(t / 11.0f);
     s->v[AIR_NOX] = nox;
     s->v[AIR_CO2] = co2;
     s->valid = true;
@@ -124,7 +124,7 @@ static void take_shot(const char *dir, int idx)
     // fork.8.1: the panel's backdrop blur only exists in the real display
     // render, so with PANEL also save what the display buffer holds
     // (frame_N.bmp; the display renders in FULL mode, one whole frame).
-    if (getenv("PANEL") || getenv("CLOCK")) {
+    if (getenv("PANEL") || getenv("CLOCK") || getenv("SLEEP")) {
         lv_refr_now(NULL);
         lv_draw_buf_t *fb = lv_display_get_buf_active(NULL);
         if (fb) {
@@ -208,18 +208,27 @@ int main(int argc, char **argv)
     if (getenv("BANNER")) ui_set_alarm(true, getenv("BANNER"));
     // fork.8: PANEL=1 opens the swipe-down panel, PANEL=about its About view;
     // with --shots the panel is in top_N.bmp (it lives on the top layer).
-    if (getenv("PANEL")) {
-        const ui_panel_info_t pi = {
-            .wifi = true, .ssid = "FRITZ!Box 7530", .ip = "192.168.178.40", .rssi = -61,
-            .mqtt_configured = true, .mqtt = true, .sensor_msg = "",
-            .bat_pct = 82, .charging = true, .usb = true, .snooze_left_s = 0,
-        };
-        ui_set_panel_info(&pi);
+    ui_panel_info_t pi = {
+        .wifi = true, .ssid = "FRITZ!Box 7530", .ip = "192.168.178.40", .rssi = -61,
+        .mqtt_configured = true, .mqtt = true, .sensor_msg = "",
+        .bat_pct = 82, .charging = true, .usb = true, .snooze_left_s = 0,
+        // fork.10
+        .bat_mv = 4012, .uptime_s = 2 * 86400 + 3 * 3600 + 17 * 60,
+        .fan_clean = "07/12/2026", .fan_cleaning = getenv("CLEANING") != NULL,
+        .plug = UI_PLUG_ON,
+    };
+    {
+        const char *pl = getenv("PLUG");
+        if (pl) pi.plug = !strcmp(pl, "off") ? UI_PLUG_OFF : !strcmp(pl, "noanswer") ? UI_PLUG_NO_ANSWER
+                        : !strcmp(pl, "checking") ? UI_PLUG_CHECKING : !strcmp(pl, "none") ? UI_PLUG_NONE
+                        : UI_PLUG_ON;
     }
+    if (getenv("PANEL")) ui_set_panel_info(&pi);
     // Opened 1 s in, after the first readings: the pages pause while the
     // panel is open (fork.8.1), so opening at once would blur empty pages.
     bool panel_pending = getenv("PANEL") != NULL;
     bool clock_pending = getenv("CLOCK") != NULL; // fork.9: CLOCK=1 opens clock mode
+    bool sleep_pending = getenv("SLEEP") != NULL; // fork.10
 
     // In capture mode the page changes every 3 s: we shoot 1.5 s after each
     // change, with the tileview animation already finished.
@@ -256,6 +265,11 @@ int main(int argc, char **argv)
             if (panel_pending && now >= 1000) {
                 panel_pending = false;
                 ui_panel_set_open(strcmp(getenv("PANEL"), "about") == 0 ? 2 : 1);
+                ui_set_panel_info(&pi); // as app_main does every second (plug state)
+            }
+            if (sleep_pending && now >= 900) {
+                sleep_pending = false;
+                ui_sleep_show(true);
             }
             // Simulated battery. In interactive mode it runs down so you can
             // see the colour bands; in captures it is fixed, or the

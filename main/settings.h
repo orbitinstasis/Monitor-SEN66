@@ -12,7 +12,9 @@
 
 #include "alarm.h"
 
-#define SETTINGS_PAGES 6 // summary, CO2, particulates, gases, climate, noise
+// summary, CO2, particulates, gases, climate. fork.10: page 5 (noise) was
+// removed; its pages_mask bit stays reserved.
+#define SETTINGS_PAGES 5
 
 typedef struct {
     char wifi_ssid[33];
@@ -55,7 +57,7 @@ typedef struct {
     // out in dBFS, negative) to give dB SPL. It depends on the mic sensitivity
     // and the codec gain, so it is set against a reference; it cannot be
     // derived.
-    int16_t noise_offset_db;
+    int16_t noise_offset_db;  // fork.10: unused (sound meter removed); kept for the layout
 
     // ---- Added in this fork (never released with the fields below in any
     // other order, so this block is the fork's own layout). ----
@@ -90,9 +92,18 @@ typedef struct {
 
     // fork.9
     uint8_t clock_brightness; // clock mode never dims; it stays at this level
-    uint8_t default_page;     // page shown at boot: 0..5 = page index,
+    uint8_t default_page;     // page shown at boot: 0..4 = page index,
                               // SETTINGS_PAGE_CLOCK = clock mode
     bool large_text;          // bigger secondary values on the screen
+
+    // fork.10: Bambu Lab printer monitoring (phase 1a). The Bambu password is
+    // never stored; the access token lives under its own NVS key
+    // (settings_save_bambu_token), not in this blob.
+    bool printer_monitoring;  // master switch, default off: no Bambu connection at all
+    uint8_t bambu_region;     // 0 = global (bambulab.com), 1 = China (bambulab.cn)
+    char bambu_email[64];     // account signed in with ("" = signed out)
+    char bambu_user[24];      // MQTT user name "u_<uid>", from the sign-in
+    char bambu_serial[24];    // chosen printer ("" = none chosen yet)
 } settings_t;
 
 #define SETTINGS_PAGE_CLOCK 6            // default_page value for clock mode
@@ -113,6 +124,11 @@ settings_t *settings_get(void);
 // ESP_ERR_NVS_NOT_FOUND if nothing has been saved yet.
 esp_err_t settings_save_voc_state(const void *state, size_t len);
 esp_err_t settings_load_voc_state(void *state, size_t len);
+// fork.10: the Bambu access token (up to SETTINGS_BAMBU_TOKEN_MAX - 1
+// characters), under its own key. Saving "" erases it.
+#define SETTINGS_BAMBU_TOKEN_MAX 2048
+esp_err_t settings_save_bambu_token(const char *token);
+esp_err_t settings_load_bambu_token(char *out, size_t len);
 void settings_defaults(settings_t *s);
 // Clamps every alarm field to its valid range (rules via alarm_rule_sanitize,
 // timings via alarm_config.h). Called after loading and before saving.

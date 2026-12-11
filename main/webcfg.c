@@ -1,7 +1,7 @@
 #include "webcfg.h"
+#include "bambu.h"
 #include "display.h"
 #include "ha_mqtt.h"
-#include "mic.h"
 #include "net.h"
 #include "pmu_axp2101.h"
 #include "sound.h"
@@ -12,7 +12,6 @@
 #include "version.h"
 #include "alarm.h"
 #include "alarm_config.h"
-#include "fork_features.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -49,11 +48,13 @@ static webcfg_history_fn s_get_history;
 static webcfg_reason_fn s_alarm_reason;   // fork.6
 static void (*s_bright_restore)(void);    // fork.9.1
 static webcfg_gas_raw_fn s_gas_raw;       // fork.6
+static bool (*s_sleep)(void);            // fork.10
 
 void webcfg_set_fan(webcfg_fan_fn fn) { s_fan = fn; }
 void webcfg_set_fan_clean(webcfg_fanclean_fn fn) { s_fanclean = fn; }
 void webcfg_set_history(webcfg_history_fn fn) { s_get_history = fn; }
 void webcfg_set_brightness_restore(void (*restore)(void)) { s_bright_restore = restore; }
+void webcfg_set_sleep(bool (*request)(void)) { s_sleep = request; }
 
 void webcfg_set_diag(webcfg_reason_fn reason, webcfg_gas_raw_fn gas_raw)
 {
@@ -136,6 +137,35 @@ static const char k_page[] =
 "</div>\n"
 "<div class=hint>Switches the TP-Link Tapo smart plug that powers the inline fan. Set the plug up below (Fan smart plug). Nothing switches it automatically. Each press takes a second or two; up to about 10 s if the plug does not answer.</div></div>\n"
 "\n"
+/* fork.10: Bambu printer monitoring, phase 1a (approved mockup minus the
+   filament percentages, the fan automation and the chimes) */
+"<h2>Printer: right now</h2><div class=card>\n"
+"<div style='display:flex;align-items:center;gap:14px;flex-wrap:wrap'>\n"
+"<div id=prring style='width:64px;height:64px;border-radius:32px;background:#334155;display:none;align-items:center;justify-content:center'><div id=prpct style='width:48px;height:48px;border-radius:24px;background:#1e293b;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px'></div></div>\n"
+"<div style='flex:1 1 260px;min-width:0'><div id=prst style='font-weight:600;font-size:17px'>--</div><div id=prsub class=hint></div></div></div>\n"
+"<table id=prtab style='margin-top:12px'></table></div>\n"
+"\n"
+"<h2>Printer: settings</h2><div class=card>\n"
+"<div class=pg><input type=checkbox id=prm><span>Printer monitoring</span></div>\n"
+"<div class=hint>The master switch. Off: no connection to Bambu at all. Takes effect after Save and restart.</div>\n"
+"<label>Bambu Lab account region</label><select id=prreg><option value=0>Global (bambulab.com)</option><option value=1>China (bambulab.cn)</option></select>\n"
+"<button type=button class=alt onclick=prSave()>Save and restart</button>\n"
+"<label style='margin-top:18px'>Bambu Lab account</label>\n"
+"<div id=pracct class=row style='align-items:center'></div>\n"
+"<div id=prsignin>\n"
+"<div class=grid><div><label>Email</label><input id=prem type=email autocomplete=off></div>\n"
+"<div><label>Password</label><input id=prpw type=password autocomplete=new-password></div></div>\n"
+"<div class=row style='align-items:flex-end;margin-top:10px'>\n"
+"<button type=button onclick=prLogin()>Send code</button>\n"
+"<div style='flex:1 1 160px'><label>Code from the email</label><input id=prcd inputmode=numeric placeholder='6 digits' autocomplete=one-time-code></div>\n"
+"<button type=button onclick=prCode()>Sign in</button></div>\n"
+"<div class=hint>Send code signs in with the password; Bambu then usually emails a code to finish. The password goes only to api.bambulab.com over HTTPS with the certificate checked, and is not kept: the monitor stores the access token Bambu returns. If the token expires, this card asks you to sign in again.</div></div>\n"
+"<div id=prmsg class=hint style='color:#facc15'></div>\n"
+"<label style='margin-top:16px'>Printer</label>\n"
+"<div class=row style='align-items:center'><select id=prsel style='flex:1 1 240px;width:auto' onchange=prSelect(this.value)></select>\n"
+"<button type=button class=alt onclick=prList()>Refresh list</button></div>\n"
+"<div class=hint>Status only: the monitor never sends the printer a command. The fan plug does not follow the printer yet (next version).</div></div>\n"
+"\n"
 "<h2>Network</h2><div class=card><form id=f>\n"
 "<div class=grid>\n"
 "<div><label>WiFi network</label><input name=wifi_ssid autocomplete=off></div>\n"
@@ -194,7 +224,7 @@ static const char k_page[] =
 "<div class=grid>\n"
 "<div><label>Show at start-up</label><select name=default_page>\n"
 "<option value=0>Summary</option><option value=1>CO2</option><option value=2>Particles</option>\n"
-"<option value=3>Gases</option><option value=4>Climate</option><option value=5>Noise</option>\n"
+"<option value=3>Gases</option><option value=4>Climate</option>\n"
 "<option value=6>Clock mode</option></select></div>\n"
 "<div class=pg style='margin-top:36px'><input type=checkbox name=large_text id=lt><span>Large text on the screen</span></div>\n"
 "</div>\n"
@@ -217,7 +247,7 @@ static const char k_page[] =
 "<div class=pg><input type=checkbox id=pg2><span>Particulates</span></div>\n"
 "<div class=pg><input type=checkbox id=pg3><span>Gases (VOC and NOx)</span></div>\n"
 "<div class=pg><input type=checkbox id=pg4><span>Climate</span></div>\n"
-"<div class=pg><input type=checkbox id=pg5><span>Noise</span></div>\n"
+
 "\n"
 "<h2 style='margin-top:22px'>Sensor</h2>\n"
 "<div class=grid>\n"
@@ -229,8 +259,7 @@ static const char k_page[] =
 "<option value=1>Enabled (recommended)</option><option value=0>Disabled</option>\n"
 "</select>\n"
 "<div class=hint>Assumes the device sees fresh air now and then. In a room that is never aired, disable it.</div>\n"
-"<label>Noise calibration (dB)</label><input name=noise_offset_db type=number min=0 max=200>\n"
-"<div class=hint>Added to the microphone level. Adjust it with a sound meter next to the device and some noise in the room, not in silence.</div>\n"
+
 "\n"
 "<h2 style='margin-top:22px'>Sound alert</h2>\n"
 "<div class=hint>Tick the readings that should sound the alarm. It rings when a reading reaches <b>Alert at</b>, and can ring again only after the reading has dropped to <b>Re-arm at</b>, so a value hovering near the limit does not beep on and off. Press <b>?</b> (or hover over it) for suggested values.</div>\n"
@@ -270,7 +299,7 @@ static const char k_page[] =
 "<label class=hk id=hkw_nox><input type=checkbox id=hk_nox onchange=hsel()><span style='color:#fb923c'>&#9679;</span>&nbsp;NOx</label>\n"
 "<label class=hk id=hkw_temperature><input type=checkbox id=hk_temperature onchange=hsel()><span style='color:#facc15'>&#9679;</span>&nbsp;Temperature</label>\n"
 "<label class=hk id=hkw_humidity><input type=checkbox id=hk_humidity onchange=hsel()><span style='color:#38bdf8'>&#9679;</span>&nbsp;Humidity</label>\n"
-"<label class=hk id=hkw_noise><input type=checkbox id=hk_noise onchange=hsel()><span style='color:#94a3b8'>&#9679;</span>&nbsp;Noise</label>\n"
+
 "</div>\n"
 "<label>Period</label><select id=hs onchange=hist()>\n"
 "<option value=60>1 hour</option><option value=180 selected>3 hours</option><option value=360>6 hours</option>\n"
@@ -289,7 +318,9 @@ static const char k_page[] =
 "<button class=alt onclick=\"post('/api/fanclean')\">Clean fan</button>\n"
 "<button class=alt onclick=\"post('/api/beep')\">Test sound</button>\n"
 "<button class=alt onclick=\"post('/api/reboot')\">Restart</button>\n"
+"<button class=alt onclick=sleepNow()>Sleep</button>\n"
 "</div>\n"
+"<div class=hint>Sleep: the screen shows only the clock and the date; the sensor stops (its fan goes quiet), WiFi, this page, Home Assistant and the printer connection switch off, and there are no alarms. Touch the screen to wake it; readings come back within a minute (VOC and NOx after about 45 s).</div>\n"
 "<div class=hint>Clean fan: 10 s at full speed to clear dust from the measurement channel; about 12 s without readings. Runs automatically once a week.</div>\n"
 "<label style='margin-top:16px'>Recalibrate CO2 against a reference</label>\n"
 "<div class=grid><div><input id=frc type=number value=420 min=400 max=2000></div>\n"
@@ -322,7 +353,7 @@ static const char k_page[] =
 "<script>\n"
 "const M={co2:['CO2','ppm',0],pm1:['PM1.0','ug/m3',1],pm25:['PM2.5','ug/m3',1],\n"
 "pm4:['PM4.0','ug/m3',1],pm10:['PM10','ug/m3',1],temperature:['Temperature','C',1],\n"
-"humidity:['Humidity','%',1],voc:['VOC','index',0],nox:['NOx','index',0],noise:['Noise','dB',0]};\n"
+"humidity:['Humidity','%',1],voc:['VOC','index',0],nox:['NOx','index',0]};\n"
 "const NIV={good:'Good',fair:'Fair',moderate:'Moderate',poor:'Poor',bad:'Very poor'};\n"
 "let RM={},HS='',NS='';\n"
 /* fork.9: what each reading is, shared by Right now and the alarm table so
@@ -336,8 +367,7 @@ static const char k_page[] =
 "voc:'Sensirion VOC index from a metal-oxide gas sensor: relative, not a concentration. 100 is this room\\'s average over the last 24 hours; above 100 means more VOCs than usual, below means cleaner. ABS printing releases styrene and other VOCs, so this is the most sensitive reading for printer fumes. If bad air lasts for days, the index drifts back towards 100.',\n"
 "nox:'Sensirion NOx index from the same gas sensor: relative. 1 is this room\\'s 24-hour baseline and means (almost) no oxidising gases; above 1 means more than usual. Gas hobs and traffic raise it; it is not a main 3D printing emission.',\n"
 "temperature:'Air temperature. WHO housing guidance: at least 18 C indoors in the cold season, and 18-24 C carries no demonstrable risk for healthy people. Upstream measured this sensor at about +0.4 C against a reference thermometer.',\n"
-"humidity:'Relative humidity. 40-60 % is the commonly recommended indoor range: above about 60 % encourages mould and dust mites, and very dry air irritates eyes and airways.',\n"
-"noise:'Microphone level in dB, unweighted and instantaneous. Readings below about 50 dB are not meaningful on this device (see the README).'};\n"
+"humidity:'Relative humidity. 40-60 % is the commonly recommended indoor range: above about 60 % encourages mould and dust mites, and very dry air irritates eyes and airways.'};\n"
 "const HT={\n"
 "co2:r=>'Suggested: alert '+r.d_on+', re-arm '+r.d_off+' ppm. Outdoor air is about 420 ppm; around 1000-1500 ppm is where ventilation guidance says to open a window. Mostly a measure of people breathing, not of printer fumes.',\n"
 "pm25:r=>'Suggested: alert '+r.d_on+', re-arm '+r.d_off+' ug/m3. 35 is the US EPA 24-hour limit; the WHO 2021 daily guideline is stricter (15). Measured by mass, so it misses most ultrafine particles from a 3D printer: treat it as a backup to VOC.',\n"
@@ -348,7 +378,7 @@ static const char k_page[] =
 "nox:r=>'Suggested if used: '+r.d_on+' / '+r.d_off+'. NOx index, where 1 is normal. Gas hobs and traffic raise it; it is not a main 3D printing emission.',\n"
 "temperature:r=>'Off by default: comfort, not pollution. '+r.d_on+' / '+r.d_off+' C would warn of an overheating room. Alerts on rising values only.',\n"
 "humidity:r=>'Off by default. '+r.d_on+' / '+r.d_off+' %: humidity above about 70 % for long periods encourages mould. Alerts on rising values only, so there is no too-dry alert.',\n"
-"noise:r=>'Off by default. '+r.d_on+' / '+r.d_off+' dB. The level is unweighted and instantaneous, and readings below about 50 dB are not meaningful on this device (see the README).',\n"
+
 "rise:()=>'Suggested: '+RM.rise_d+' points within '+RM.rise_min_d+' minutes (maximum '+RM.rise_max+'). Catches a sudden leak earlier than the absolute VOC threshold; slow drift over the day does not trigger it. Ordinary things also move the VOC index by 100 or more: cooking, cleaning sprays, perfume, people close by, and the first day after the sensor restarts its learning. If it rings for those, raise the jump; 150-250 suits a printer room. It rings once and re-arms when the rise settles, without the all-clear tone.',\n"
 "sound:()=>'Defaults: " WEB_STR(ALARM_BEEP_ON_MS) " ms beep, " WEB_STR(ALARM_BEEP_OFF_MS) " ms gap, " WEB_STR(ALARM_BEEP_HZ) " Hz, silence after " WEB_STR(ALARM_RING_MAX_S) " s, snooze " WEB_STR(ALARM_SNOOZE_DEFAULT_MIN) " min. Small speakers are loudest around 1000-3000 Hz. The on/off pattern avoids the three-beep rhythm of smoke and CO alarms so it is not mistaken for one.'};\n"
 "function esc(t){return String(t).replace(/[&<>\"']/g,c=>'&#'+c.charCodeAt(0)+';')}\n"
@@ -393,6 +423,7 @@ static const char k_page[] =
 "  h+='<tr><td>Power</td><td>Battery '+s.bat_pct+' % '+(s.charging?'(charging)':(s.usb?'(on USB)':'(on battery)'))+'</td></tr>'}\n"
 " else if(s.usb){pw='\\u{1F50C} USB';h+='<tr><td>Power</td><td>USB (no battery)</td></tr>'}\n"
 " document.getElementById('pw').textContent=pw;\n"
+" if(s.heap_kb!=null)h+='<tr><td>Free memory (internal)</td><td>'+s.heap_kb+' KB (lowest '+s.heap_min_kb+' KB)</td></tr>';\n"
 
 " document.getElementById('st').innerHTML=h;\n"
 " if(s.co2_recal)document.getElementById('frcmsg').textContent=s.co2_recal;\n"
@@ -410,15 +441,13 @@ static const char k_page[] =
 "async function snooze(m){await post('/api/snooze?min='+(parseInt(m)||0));refresh()}\n"
 "async function load(){const c=await(await fetch('/api/settings')).json();\n"
 " rules(c);\n"
-" if(!(c.rules||[]).some(r=>r.k=='noise')){const o=document.querySelector('#hkw_noise');if(o)o.remove();\n"
-"  const n=document.forms.f.noise_offset_db;if(n){n.style.display='none';if(n.previousElementSibling)n.previousElementSibling.style.display='none';if(n.nextElementSibling)n.nextElementSibling.style.display='none'}\n"
-"  const p5=document.getElementById('pg5');if(p5&&p5.parentElement)p5.parentElement.style.display='none'}\n"
+
 " if(c.alarm_snooze_min)document.getElementById('snz').value=c.alarm_snooze_min;\n"
 " if(c.alarm_ring_s)document.getElementById('rs').textContent=c.alarm_ring_s;\n"
 " if(c.alarm_quiet_min!=null)document.getElementById('qm').textContent=c.alarm_quiet_min;\n"
 " if(c.brightness_min!=null)document.forms.f.brightness.min=Math.max(1,c.brightness_min);\n"
 " for(const [k,v] of Object.entries(c)){\n"
-"  if(k=='pages_mask'){for(let i=0;i<6;i++)document.getElementById('pg'+i).checked=!!(v>>i&1);continue}\n"
+"  if(k=='pages_mask'){for(let i=0;i<5;i++)document.getElementById('pg'+i).checked=!!(v>>i&1);continue}\n"
 "  const e=document.forms.f[k];if(!e||!e.type)continue;\n"
 "  if(e.type=='checkbox'){e.checked=!!+v;continue}\n"
 "  e.value=v;\n"
@@ -429,7 +458,7 @@ static const char k_page[] =
 "   if(s)document.getElementById(s).textContent=e.value}}}\n"
 "document.getElementById('f').onsubmit=async ev=>{ev.preventDefault();\n"
 " const d=Object.fromEntries(new FormData(ev.target));\n"" for(const e of ev.target.querySelectorAll('input[type=checkbox][name]'))d[e.name]=e.checked?1:0;\n"
-" let m=0;for(let i=0;i<6;i++)if(document.getElementById('pg'+i).checked)m|=1<<i;\n"
+" let m=0;for(let i=0;i<5;i++)if(document.getElementById('pg'+i).checked)m|=1<<i;\n"
 " d.pages_mask=m||1;\n"
 " const r=await fetch('/api/settings',{method:'POST',body:JSON.stringify(d)});\n"
 " document.getElementById('msg').textContent=r.ok?'Saved. Restarting...':'Error saving'};\n"
@@ -453,45 +482,117 @@ static const char k_page[] =
 " if(!confirm('Restore the settings from this file and restart?'))return;\n"
 " const r=await fetch('/api/settings',{method:'POST',body:JSON.stringify(d)});\n"
 " m.textContent=r.ok?'Restored. Restarting...':'Error restoring'}\n"
-"const U={voc:'index',nox:'index',pm25:'ug/m3',pm1:'ug/m3',pm4:'ug/m3',pm10:'ug/m3',co2:'ppm',temperature:'C',humidity:'%',noise:'dB'};\n"
-"const HK=['voc','co2','pm1','pm25','pm4','pm10','nox','temperature','humidity','noise'];\n"
-"const HC={voc:'#a3e635',co2:'#e2e8f0',pm1:'#60a5fa',pm25:'#2dd4bf',pm4:'#c084fc',pm10:'#f472b6',nox:'#fb923c',temperature:'#facc15',humidity:'#38bdf8',noise:'#94a3b8'};\n"
+"const U={voc:'index',nox:'index',pm25:'ug/m3',pm1:'ug/m3',pm4:'ug/m3',pm10:'ug/m3',co2:'ppm',temperature:'C',humidity:'%'};\n"
+"const HK=['voc','co2','pm1','pm25','pm4','pm10','nox','temperature','humidity'];\n"
+"const HC={voc:'#a3e635',co2:'#e2e8f0',pm1:'#60a5fa',pm25:'#2dd4bf',pm4:'#c084fc',pm10:'#f472b6',nox:'#fb923c',temperature:'#facc15',humidity:'#38bdf8'};\n"
 /* remembered per browser; VOC alone the first time */
 "let HSEL=['voc'];try{const v=JSON.parse(localStorage.getItem('hsel')||'null');if(Array.isArray(v))HSEL=v}catch(e){}\n"
 "for(const k of HK){const e=document.getElementById('hk_'+k);if(e)e.checked=HSEL.includes(k)}\n"
 "function hsel(){HSEL=HK.filter(k=>{const e=document.getElementById('hk_'+k);return e&&e.checked});\n"
 " try{localStorage.setItem('hsel',JSON.stringify(HSEL))}catch(e){}hist()}\n"
 "async function hist(){const sp=document.getElementById('hs').value,msg=document.getElementById('hmsg');let t;\n"
-" if(!HSEL.length){msg.textContent='Tick at least one reading.';draw([],'',+sp);return}\n"
+" if(!HSEL.length){msg.textContent='Tick at least one reading.';HD=null;draw();return}\n"
 " try{t=await(await fetch('/api/history?span='+sp)).text()}catch(e){msg.textContent='Could not load history';return}\n"
 " const L=t.trim().split('\\n'),H=L[0].split(',');\n"
 " const S=HSEL.filter(k=>H.indexOf(k)>=0).map(k=>{const c=H.indexOf(k),P=[];\n"
 "  for(let i=1;i<L.length;i++){const r=L[i].split(',');const v=parseFloat(r[c]);P.push([+r[1],isNaN(v)?null:v])}\n"
 "  return {k,P,col:HC[k]}});\n"
-" const un=[...new Set(S.map(s=>U[s.k]))];draw(S,un.length==1?un[0]:'',+sp)}\n"
-/* fork.9.1: series with the same unit share one scale (so the PM sizes
-   compare honestly); mixed units get one scale each, like the screen's
-   climate and gases charts, and the legend gives each one's range */
-"function draw(S,un,sp){const cv=document.getElementById('hc'),g=cv.getContext('2d'),d=devicePixelRatio||1;\n"
+" const un=[...new Set(S.map(s=>U[s.k]))];HD={S,un:un.length==1?un[0]:'',sp:+sp,cur:null};draw()}\n"
+/* fork.10 (owner): the time axis runs from the first point to now, growing
+   until it reaches the chosen period (a fresh boot is no longer a squashed
+   line at the right edge); y-axis numbers when every line shares a unit;
+   hover or tap shows every ticked reading at that time */
+"let HD=null;\n"
+"function nice(lo,hi,n){const r=(hi-lo)/n,m=Math.pow(10,Math.floor(Math.log10(r))),f=r/m,st=(f<1.5?1:f<3?2:f<7?5:10)*m;\n"
+" const T=[];for(let v=Math.ceil(lo/st)*st;v<=hi+st*1e-6;v+=st)T.push(+v.toFixed(6));return {T,st}}\n"
+"function draw(){const cv=document.getElementById('hc'),g=cv.getContext('2d'),d=devicePixelRatio||1;\n"
 " const W=cv.width=cv.clientWidth*d,H=cv.height=220*d;g.clearRect(0,0,W,H);\n"
-" const msg=document.getElementById('hmsg');if(!S.length)return;\n"
+" const msg=document.getElementById('hmsg');if(!HD||!HD.S.length)return;const {S,un,sp}=HD;\n"
 " const rng=P=>{const V=P.filter(p=>p[1]!=null).map(p=>p[1]);if(!V.length)return null;let lo=Math.min(...V),hi=Math.max(...V);if(hi-lo<1){hi+=0.5;lo-=0.5}return [lo,hi]};\n"
-" const all=[].concat(...S.map(s=>s.P)),R0=rng(all);if(!R0){msg.textContent='No data yet for this period.';return}\n"
-" const shared=!!un,P0=S[0].P,t1=P0.length?P0[P0.length-1][0]:Date.now()/1000,t0=t1-sp*60,pad=30*d;\n"
-" const X=t=>pad+(t-t0)/(t1-t0)*(W-pad*1.3),Yr=(v,r)=>H-pad-(v-r[0])/(r[1]-r[0])*(H-pad*1.7);\n"
-" g.strokeStyle='#334155';g.lineWidth=d;g.beginPath();g.moveTo(pad,Yr(R0[0],R0));g.lineTo(W,Yr(R0[0],R0));g.moveTo(pad,Yr(R0[1],R0));g.lineTo(W,Yr(R0[1],R0));g.stroke();\n"
-" g.fillStyle='#94a3b8';g.font=(11*d)+'px system-ui';\n"
-" if(shared){g.fillText(R0[1].toFixed(R0[1]<20?1:0)+' '+un,2,Yr(R0[1],R0)-4*d);g.fillText(R0[0].toFixed(R0[0]<20?1:0),2,Yr(R0[0],R0)+4*d)}\n"
+" const all=[].concat(...S.map(s=>s.P));let R0=rng(all);if(!R0){msg.textContent='No data yet for this period.';return}\n"
+" const shared=!!un,now=Date.now()/1000,first=Math.min(...all.map(p=>p[0]));\n"
+" const t1=Math.max(now,Math.max(...all.map(p=>p[0]))),t0=Math.max(t1-sp*60,first),span=Math.max(t1-t0,60);\n"
+" let ticks=null;if(shared){ticks=nice(R0[0],R0[1],4);R0=[Math.min(R0[0],ticks.T[0]),Math.max(R0[1],ticks.T[ticks.T.length-1])]}\n"
+" const pl=(shared?46:12)*d,pr=10*d,pt=10*d,pb=22*d;\n"
+" const X=t=>pl+(t-t0)/span*(W-pl-pr),Yr=(v,r)=>H-pb-(v-r[0])/(r[1]-r[0])*(H-pb-pt);\n"
+" g.font=(11*d)+'px system-ui';g.lineWidth=d;g.strokeStyle='#334155';g.fillStyle='#94a3b8';\n"
+" if(shared){const dp=ticks.st<1?(ticks.st<0.1?2:1):0;for(const v of ticks.T){const y=Yr(v,R0);g.beginPath();g.moveTo(pl,y);g.lineTo(W-pr,y);g.stroke();\n"
+"  const tx=v.toFixed(dp);g.fillText(tx,pl-6*d-g.measureText(tx).width,y+4*d)}g.fillText(un,2,pt+2*d)}\n"
+" else{g.beginPath();g.moveTo(pl,H-pb);g.lineTo(W-pr,H-pb);g.stroke()}\n"
 " const f=t=>new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});\n"
-" g.fillText(f(t0),pad,H-8*d);g.fillText(f(t1),W-50*d,H-8*d);\n"
-" const leg=[];\n"
+" g.fillText(f(t0),pl,H-6*d);const e=f(t1);g.fillText(e,W-pr-g.measureText(e).width,H-6*d);\n"
+" if(t1-t0>1800){const m=f((t0+t1)/2);g.fillText(m,(pl+W-pr-g.measureText(m).width)/2,H-6*d)}\n"
+" HD.map={t0,span,pl,pr,W};\n"
 " for(const s of S.slice().reverse()){const r=shared?R0:rng(s.P);if(!r)continue;g.strokeStyle=s.col;g.lineWidth=2*d;g.beginPath();let on=false;\n"
-"  for(const p of s.P){if(p[1]==null){on=false;continue}const x=X(p[0]),y=Yr(p[1],r);if(on)g.lineTo(x,y);else g.moveTo(x,y);on=true}\n"
+"  for(const p of s.P){if(p[1]==null||p[0]<t0){on=false;continue}const x=X(p[0]),y=Yr(p[1],r);if(on)g.lineTo(x,y);else g.moveTo(x,y);on=true}\n"
 "  g.stroke()}\n"
+" const leg=[];\n"
+" if(HD.cur!=null){const c=HD.cur;g.strokeStyle='#e2e8f0';g.lineWidth=d;g.beginPath();g.moveTo(X(c),pt);g.lineTo(X(c),H-pb);g.stroke();\n"
+"  for(const s of S){const p=s.P.find(q=>q[0]==c),r=shared?R0:rng(s.P);if(p&&p[1]!=null&&r){g.fillStyle=s.col;g.beginPath();g.arc(X(c),Yr(p[1],r),3.5*d,0,7);g.fill()}\n"
+"   leg.push('<span style=\"color:'+s.col+'\">&#9679; '+(M[s.k]?M[s.k][0]:s.k)+' '+(p&&p[1]!=null?p[1]:'--')+' '+U[s.k]+'</span>')}\n"
+"  msg.innerHTML=leg.join(' &nbsp; ')+'<br>At '+new Date(c*1000).toLocaleString([],{weekday:'short',hour:'2-digit',minute:'2-digit'})+'.';return}\n"
 " for(const s of S){const v=s.P.filter(p=>p[1]!=null),r=rng(s.P),dp=M[s.k]?M[s.k][2]:1;\n"
 "  leg.push('<span style=\"color:'+s.col+'\">&#9679; '+(M[s.k]?M[s.k][0]:s.k)+' '+(v.length?v[v.length-1][1]:'--')+' '+U[s.k]+(r?' ('+r[0].toFixed(dp)+'-'+r[1].toFixed(dp)+')':'')+'</span>')}\n"
-" msg.innerHTML=leg.join(' &nbsp; ')+'<br>Latest values (range) over '+(sp>=60?sp/60+' h':sp+' min')+(shared?'':'. Mixed units: each line has its own scale.')}\n"
-"load();refresh();hist();setInterval(refresh,5000);setInterval(hist,60000);\n"
+" msg.innerHTML=leg.join(' &nbsp; ')+'<br>Latest values (range) over '+(sp>=60?sp/60+' h':sp+' min')+(shared?'':'. Mixed units: each line has its own scale, so there are no y-axis numbers.')+' Hover over or tap the chart to read a time.'}\n"
+"function hcur(ev){if(!HD||!HD.map||!HD.S.length)return;const cv=document.getElementById('hc'),b=cv.getBoundingClientRect(),d=devicePixelRatio||1,m=HD.map;\n"
+" const pt=ev.touches?ev.touches[0]:ev;const t=m.t0+((pt.clientX-b.left)*d-m.pl)/(m.W-m.pl-m.pr)*m.span;\n"
+" let best=null,bd=1e18;for(const p of HD.S[0].P){const dd=Math.abs(p[0]-t);if(dd<bd&&p[0]>=m.t0){bd=dd;best=p[0]}}\n"
+" if(best!=null&&best!==HD.cur){HD.cur=best;draw()}}\n"
+"function hleave(){if(HD&&HD.cur!=null){HD.cur=null;draw()}}\n"
+"{const cv=document.getElementById('hc');if(cv&&cv.addEventListener){cv.addEventListener('mousemove',hcur);cv.addEventListener('mouseleave',hleave);\n"
+" cv.addEventListener('touchstart',hcur,{passive:true});cv.addEventListener('touchmove',hcur,{passive:true})}}\n"
+/* fork.10: printer monitoring */
+"let PR={};const PST={IDLE:'Idle',PREPARE:'Preparing',RUNNING:'Printing',PAUSE:'Paused',FINISH:'Finished',FAILED:'Failed',SLICING:'Slicing',INIT:'Starting'};\n"
+"const SPD=['','Silent','Standard','Sport','Ludicrous'];\n"
+"function hm(m){return m>=60?Math.floor(m/60)+' h '+(m%60)+' min':m+' min'}\n"
+"function ago(s){return s<90?s+' s':Math.round(s/60)+' min'}\n"
+"async function prRefresh(){try{PR=await(await fetch('/api/printer')).json()}catch(e){return}prDraw()}\n"
+"function prDraw(){const P=PR.printer||{},st=document.getElementById('prst'),sub=document.getElementById('prsub'),ring=document.getElementById('prring');\n"
+" document.getElementById('prm').checked=!!PR.enabled;document.getElementById('prreg').value=String(PR.region||0);\n"
+" const C={off:'Printer monitoring is off',signed_out:'Not signed in to Bambu',no_printer:'Choose a printer below',no_wifi:'No WiFi',connecting:'Connecting to the Bambu cloud...',waiting:'Connection lost, retrying',refused:'Bambu refused the sign-in: sign in again',paused:'Asleep'};\n"
+" let t='',s='',rows='',show=false;\n"
+" if(PR.conn!='connected'){t=C[PR.conn]||PR.conn;s=PR.msg||''}\n"
+" else if(!P.have||PR.report_age_s<0){t='Connected, waiting for the printer';s='No report yet: the printer may be off. The monitor asks again every 3 minutes.'}\n"
+" else if(PR.report_age_s>300){t='Printer offline or silent';s='Last report '+ago(PR.report_age_s)+' ago. The monitor asks again every 3 minutes, so it notices when you switch the printer on.'}\n"
+" else{const act=['RUNNING','PAUSE','PREPARE'].includes(P.state);show=act&&P.percent>=0;\n"
+"  t=(PST[P.state]||P.state||'Unknown')+(P.file&&P.state!='IDLE'?' '+P.file:'');\n"
+"  const bits=[];if(act&&P.layer>=0&&P.total_layers>0)bits.push('layer '+P.layer+' of '+P.total_layers);\n"
+"  if(act&&P.remaining_min>=0){const d=new Date(Date.now()+P.remaining_min*60000);bits.push(hm(P.remaining_min)+' left, done at '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}))}\n"
+"  s=bits.join(' \\u00b7 ')}\n"
+" st.textContent=t;sub.textContent=s;ring.style.display=show?'flex':'none';\n"
+" if(show){ring.style.background='conic-gradient(#38bdf8 0 '+P.percent+'%, #334155 '+P.percent+'% 100%)';document.getElementById('prpct').textContent=P.percent+'%'}\n"
+" const R=(k,v,c)=>rows+='<tr><td>'+k+'</td><td'+(c?' style=\"color:'+c+'\"':'')+'>'+v+'</td></tr>';\n"
+" if(P.have&&PR.conn=='connected'){\n"
+"  const nz=P.nozzles||[];if(nz.length)R('Nozzle',(nz.length>1?nz.map((v,i)=>(i?'L ':'R ')+(v==null?'--':v)).join(' / '):(nz[0]==null?'--':nz[0]))+(P.nozzle_target>0&&nz.length==1?' / '+P.nozzle_target:'')+' C');\n"
+"  if(P.bed!=null)R('Bed',P.bed+(P.bed_target>0?' / '+P.bed_target:'')+' C');\n"
+"  if(P.chamber!=null)R('Chamber',P.chamber+' C');\n"
+"  if(P.speed)R('Speed',SPD[P.speed]||P.speed);\n"
+"  for(const a of P.ams||[]){const ht=a.id>=128,nm=ht?'AMS HT':'AMS '+(a.id+1);let v=(a.trays||[]).map((x,i)=>{const cur=P.tray_now==(ht?a.id:a.id*4+i);\n"
+"   return x?'<span style=\"color:#'+esc(x.rgb)+'\">&#9679;</span> '+esc(x.type)+(cur?' (in use)':''):'<span style=\"color:#64748b\">&#9675;</span> empty'}).join(' &nbsp; ');\n"
+"   if(a.hum>=0)v+=' &middot; humidity '+a.hum+' %';if(a.temp!=null)v+=' &middot; '+a.temp+' C';R(nm,v)}\n"
+"  const al=(P.hms||[]).slice();if(P.error)al.unshift('error '+P.error.toString(16).toUpperCase());\n"
+"  R('Printer alerts',al.length?al.map(esc).join(', '):'none',al.length?'#f59e0b':'#22c55e')}\n"
+" if(PR.enabled)R('Connection','Bambu cloud, '+(PR.conn=='connected'?'connected'+(PR.report_age_s>=0?' &middot; updated '+ago(PR.report_age_s)+' ago':''):(C[PR.conn]||PR.conn).toLowerCase()));\n"
+" document.getElementById('prtab').innerHTML=rows;\n"
+" document.getElementById('pracct').innerHTML=PR.signed_in?'<span class=ok style=\"font-weight:600\">Signed in</span><span class=hint style=\"margin:0\">as '+esc(PR.account)+'</span><button type=button class=alt onclick=prLogout()>Sign out</button>':'<span class=warn>Signed out</span>';\n"
+" document.getElementById('prsignin').hidden=!!PR.signed_in;\n"
+" const sel=document.getElementById('prsel');let o=PR.printers&&PR.printers.length?'':'<option value=\"\">'+(PR.signed_in?'No printers listed: press Refresh list':'Sign in first')+'</option>';\n"
+" if(PR.serial&&!(PR.printers||[]).some(p=>p.serial==PR.serial))o+='<option value=\"'+esc(PR.serial)+'\">serial ending '+esc(PR.serial.slice(-4))+'</option>';\n"
+" for(const p of PR.printers||[])o+='<option value=\"'+esc(p.serial)+'\">'+esc(p.name||p.model||'Printer')+(p.model&&p.name?' ('+esc(p.model)+')':'')+' &middot; serial ending '+esc(p.serial.slice(-4))+(p.online?'':' &middot; offline')+'</option>';\n"
+" sel.innerHTML=o;sel.value=PR.serial||''}\n"
+"async function prPost(what,body){const m=document.getElementById('prmsg');m.textContent='Talking to Bambu...';\n"
+" try{const r=await(await fetch('/api/printer?do='+what,{method:'POST',body:JSON.stringify(body||{})})).json();m.textContent=r.msg||'';m.style.color=r.ok?'#22c55e':'#facc15';return r}\n"
+" catch(e){m.textContent='No answer from the monitor';return {}}finally{prRefresh()}}\n"
+"async function prLogin(){const pw=document.getElementById('prpw');await prPost('login',{email:document.getElementById('prem').value.trim(),password:pw.value,region:+document.getElementById('prreg').value});pw.value=''}\n"
+"async function prCode(){await prPost('code',{code:document.getElementById('prcd').value.trim()});document.getElementById('prcd').value=''}\n"
+"function prSelect(v){if(v)prPost('select',{serial:v})}\n"
+"function prList(){prPost('list')}\n"
+"function prLogout(){if(confirm('Sign out of Bambu? The token is deleted from this device.'))prPost('logout')}\n"
+"async function prSave(){const r=await fetch('/api/settings',{method:'POST',body:JSON.stringify({printer_monitoring:document.getElementById('prm').checked?1:0,bambu_region:+document.getElementById('prreg').value})});\n"
+" document.getElementById('prmsg').textContent=r.ok?'Saved. Restarting...':'Error saving'}\n"
+"async function sleepNow(){if(!confirm('Put the monitor to sleep? Readings, alarms and this page stop until you touch the screen.'))return;\n"
+" const r=await fetch('/api/sleep',{method:'POST'});document.getElementById('msg').textContent=await r.text()}\n"
+"load();refresh();hist();prRefresh();setInterval(refresh,5000);setInterval(hist,60000);setInterval(prRefresh,5000);\n"
 "</script></html>\n";
 
 static esp_err_t h_root(httpd_req_t *req)
@@ -570,7 +671,7 @@ static esp_err_t h_state(httpd_req_t *req)
     }
 
     for (int m = 0; m < AIR_METRIC_COUNT; m++) {
-        if (m == AIR_NOISE && !FEATURE_MICROPHONE) continue; // no sound meter
+        if (!air_metric_in_use((air_metric_t)m)) continue; // fork.10: no sound meter
         const char *key = air_metric_key((air_metric_t)m);
         if (isnan(s.v[m])) {
             n += snprintf(json + n, sizeof(json) - n, "\"%s\":null,", key);
@@ -581,15 +682,10 @@ static esp_err_t h_state(httpd_req_t *req)
     }
     n += snprintf(json + n, sizeof(json) - n, "\"level\":\"%s\"",
                   s.valid ? air_level_text(air_overall(&s)) : "");
-
-    {
-        const float lvl = mic_level_dbfs(), pk = mic_peak_dbfs();
-        n += snprintf(json + n, sizeof(json) - n, ",\"mic\":\"%s\"", mic_status());
-        if (!isnan(lvl)) {
-            n += snprintf(json + n, sizeof(json) - n,
-                          ",\"noise_dbfs\":%.1f,\"noise_peak_dbfs\":%.1f", lvl, pk);
-        }
-    }
+    // fork.10: internal RAM, now and the lowest since boot
+    n += snprintf(json + n, sizeof(json) - n, ",\"heap_kb\":%u,\"heap_min_kb\":%u",
+                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                  (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024));
 
     if (s_recal_status) {
         char recal[96];
@@ -628,6 +724,7 @@ static void json_alarm(char *buf, size_t len, int *n, const settings_t *c)
     jappend(buf, len, n, "\"alarm_volume\":%u", c->alarm_volume);
     for (int i = 0; i < AIR_METRIC_COUNT; i++) {
         const air_metric_t m = (air_metric_t)i;
+        if (!air_metric_in_use(m)) continue; // fork.10: no noise rule
         const char *k = air_metric_key(m);
         const int dec = air_metric_decimals(m) ? 1 : 0;
         const alarm_rule_t *r = &c->alarm_rule[m];
@@ -651,6 +748,9 @@ static void json_fork6(char *buf, size_t len, int *n, const settings_t *c)
     // fork.9 (same GET and backup path)
     jappend(buf, len, n, ",\"clock_brightness\":%u,\"default_page\":%u,\"large_text\":%d",
             c->clock_brightness, c->default_page, c->large_text ? 1 : 0);
+    // fork.10 (same GET and backup path)
+    jappend(buf, len, n, ",\"printer_monitoring\":%d,\"bambu_region\":%u",
+            c->printer_monitoring ? 1 : 0, c->bambu_region);
 }
 
 // Ranges and suggested defaults of every rule, for the panel's table and its
@@ -661,7 +761,7 @@ static void json_rule_meta(char *buf, size_t len, int *n)
     bool first = true;
     for (int i = 0; i < AIR_METRIC_COUNT; i++) {
         const air_metric_t m = (air_metric_t)i;
-        if (m == AIR_NOISE && !FEATURE_MICROPHONE) continue; // no sound meter
+        if (!air_metric_in_use(m)) continue; // fork.10: no sound meter
         const alarm_limits_t *l = alarm_rule_limits(m);
         const int dec = air_metric_decimals(m) ? 1 : 0;
         jappend(buf, len, n,
@@ -698,12 +798,12 @@ static esp_err_t h_settings_get(httpd_req_t *req)
         "\"brightness\":%u,\"night_brightness\":%u,\"screen_timeout_s\":%u,"
         "\"page_dwell_s\":%u,\"chart_span_min\":%u,\"pages_mask\":%u,"
         "\"temp_offset\":%.1f,\"altitude_m\":%u,\"co2_asc\":%d,"
-        "\"noise_offset_db\":%d,\"tapo_host\":\"%s\",\"tapo_user\":\"%s\",",
+        "\"tapo_host\":\"%s\",\"tapo_user\":\"%s\",",
         c->wifi_ssid, c->mqtt_uri, c->mqtt_user, c->mqtt_prefix, c->device_name, c->lang,
         c->tz, c->ntp, c->brightness, c->night_brightness, c->screen_timeout_s,
         c->page_dwell_s, c->chart_span_min, c->pages_mask,
         c->temp_offset_dc / 10.0f, c->altitude_m, c->co2_asc ? 1 : 0,
-        c->noise_offset_db, c->tapo_host, c->tapo_user);
+        c->tapo_host, c->tapo_user);
     json_alarm(json, SETTINGS_JSON_MAX, &n, c);
     json_fork6(json, SETTINGS_JSON_MAX, &n, c);
     jappend(json, SETTINGS_JSON_MAX, &n, ",");
@@ -834,7 +934,6 @@ static esp_err_t h_settings_post(httpd_req_t *req)
     if (get_num(root, "altitude_m", &d))       c->altitude_m = (uint16_t)(d < 0 ? 0 : (d > 3000 ? 3000 : d));
     if (get_num(root, "co2_asc", &d))          c->co2_asc = (d != 0);
     if (get_num(root, "alarm_volume", &d))     c->alarm_volume = (uint8_t)(d < 0 ? 0 : (d > 100 ? 100 : d));
-    if (get_num(root, "noise_offset_db", &d)) c->noise_offset_db = (int16_t)(d < 0 ? 0 : (d > 200 ? 200 : d));
 
     // Alarm rules. The upstream CO2 keys are still accepted (a backup made
     // with upstream firmware), and the rule_co2_* keys win if both appear.
@@ -842,6 +941,7 @@ static esp_err_t h_settings_post(httpd_req_t *req)
     if (get_num(root, "alarm_co2_ppm", &d))   c->alarm_rule[AIR_CO2].on = (float)d;
     if (get_num(root, "alarm_clear_ppm", &d)) c->alarm_rule[AIR_CO2].off = (float)d;
     for (int i = 0; i < AIR_METRIC_COUNT; i++) {
+        if (!air_metric_in_use((air_metric_t)i)) continue; // fork.10
         const char *k = air_metric_key((air_metric_t)i);
         alarm_rule_t *r = &c->alarm_rule[i];
         char key[32];
@@ -866,6 +966,10 @@ static esp_err_t h_settings_post(httpd_req_t *req)
     if (get_num(root, "clock_brightness", &d))   c->clock_brightness = (uint8_t)num_u16(d, 1, 255);
     if (get_num(root, "default_page", &d))       c->default_page = (uint8_t)num_u16(d, 0, SETTINGS_PAGE_CLOCK);
     if (get_num(root, "large_text", &d))         c->large_text = (d != 0);
+    // fork.10: printer monitoring master switch and region (the account,
+    // token and printer are set through /api/printer, not this form)
+    if (get_num(root, "printer_monitoring", &d)) c->printer_monitoring = (d != 0);
+    if (get_num(root, "bambu_region", &d))       c->bambu_region = (d == 1) ? 1 : 0;
     cJSON_Delete(root);
     settings_sanitize_display(c); // brightness never below its floor
 
@@ -936,14 +1040,14 @@ static esp_err_t h_backup(httpd_req_t *req)
         "\"tz\":\"%s\",\"ntp\":\"%s\",\"brightness\":%u,"
         "\"night_brightness\":%u,\"screen_timeout_s\":%u,\"page_dwell_s\":%u,"
         "\"chart_span_min\":%u,\"pages_mask\":%u,\"temp_offset\":%.1f,"
-        "\"altitude_m\":%u,\"co2_asc\":%d,\"noise_offset_db\":%d,"
+        "\"altitude_m\":%u,\"co2_asc\":%d,"
         "\"tapo_host\":\"%s\",\"tapo_user\":\"%s\",",
         APP_VERSION,
         c->wifi_ssid, c->mqtt_uri, c->mqtt_user, c->mqtt_prefix, c->device_name,
         c->lang, c->tz, c->ntp, c->brightness, c->night_brightness,
         c->screen_timeout_s, c->page_dwell_s, c->chart_span_min, c->pages_mask,
         c->temp_offset_dc / 10.0, c->altitude_m, c->co2_asc ? 1 : 0,
-        c->noise_offset_db, c->tapo_host, c->tapo_user);
+        c->tapo_host, c->tapo_user);
     json_alarm(json, SETTINGS_JSON_MAX, &n, c);
     json_fork6(json, SETTINGS_JSON_MAX, &n, c);
 
@@ -1017,6 +1121,7 @@ static esp_err_t h_history(httpd_req_t *req)
     char chunk[1024];
     int n = snprintf(chunk, sizeof(chunk), "time,epoch");
     for (int m = 0; m < AIR_METRIC_COUNT; m++) {
+        if (!air_metric_in_use((air_metric_t)m)) continue; // fork.10
         n += snprintf(chunk + n, sizeof(chunk) - n, ",%s", air_metric_key((air_metric_t)m));
     }
     n += snprintf(chunk + n, sizeof(chunk) - n, "\n");
@@ -1025,7 +1130,7 @@ static esp_err_t h_history(httpd_req_t *req)
     for (int i = 0; i < pts && last_slot >= 0 && err == ESP_OK; i++) {
         bool any = false;
         for (int m = 0; m < AIR_METRIC_COUNT; m++) {
-            if (!isnan(buf[(size_t)m * pts + i])) { any = true; break; }
+            if (air_metric_in_use((air_metric_t)m) && !isnan(buf[(size_t)m * pts + i])) { any = true; break; }
         }
         if (!any) continue;
 
@@ -1037,6 +1142,7 @@ static esp_err_t h_history(httpd_req_t *req)
         char row[200];
         int rn = snprintf(row, sizeof(row), "%s,%lld", ts, (long long)t);
         for (int m = 0; m < AIR_METRIC_COUNT; m++) {
+            if (!air_metric_in_use((air_metric_t)m)) continue;
             const float v = buf[(size_t)m * pts + i];
             if (isnan(v)) rn += snprintf(row + rn, sizeof(row) - rn, ",");
             else rn += snprintf(row + rn, sizeof(row) - rn, ",%.*f",
@@ -1282,13 +1388,88 @@ static esp_err_t h_ota(httpd_req_t *req)
 }
 
 // -------------------------------------------------------------------- start
+// fork.10: Bambu printer monitoring. GET: status, account and printer
+// list. POST ?do=login|code|select|list|logout with a small JSON body. The
+// password is only passed through to bambu_web_login() and the body that
+// held it is wiped.
+#define PRINTER_JSON_MAX 8192
+static esp_err_t h_printer_get(httpd_req_t *req)
+{
+    char *out = heap_caps_malloc(PRINTER_JSON_MAX, MALLOC_CAP_SPIRAM);
+    if (!out) out = malloc(PRINTER_JSON_MAX);
+    if (!out) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+    const int n = bambu_web_state(out, PRINTER_JSON_MAX);
+    httpd_resp_set_type(req, "application/json");
+    const esp_err_t e = httpd_resp_send(req, out, n);
+    free(out);
+    return e;
+}
+
+static esp_err_t h_printer_post(httpd_req_t *req)
+{
+    char q[32], what[12] = "";
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK)
+        httpd_query_key_value(q, "do", what, sizeof(what));
+    char body[512] = "";
+    if (req->content_len >= sizeof(body)) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too long");
+    int got = 0;
+    while (got < (int)req->content_len) {
+        const int r = httpd_req_recv(req, body + got, req->content_len - got);
+        if (r <= 0) return ESP_FAIL;
+        got += r;
+    }
+    body[got] = '\0';
+    cJSON *root = got ? cJSON_Parse(body) : NULL;
+    const cJSON *jm = cJSON_GetObjectItemCaseSensitive(root, "email");
+    const cJSON *jp = cJSON_GetObjectItemCaseSensitive(root, "password");
+    const cJSON *jc = cJSON_GetObjectItemCaseSensitive(root, "code");
+    const cJSON *js = cJSON_GetObjectItemCaseSensitive(root, "serial");
+    double reg = 0;
+    get_num(root, "region", &reg);
+    const char *em = cJSON_IsString(jm) ? jm->valuestring : "";
+    const char *pw = cJSON_IsString(jp) ? jp->valuestring : "";
+    char out[512];
+    int n;
+    if (!strcmp(what, "login")) n = bambu_web_login(em, pw, (int)reg, out, sizeof(out));
+    else if (!strcmp(what, "code")) n = bambu_web_code(cJSON_IsString(jc) ? jc->valuestring : "", out, sizeof(out));
+    else if (!strcmp(what, "select")) n = bambu_web_select(cJSON_IsString(js) ? js->valuestring : "", out, sizeof(out));
+    else if (!strcmp(what, "list")) n = bambu_web_list(out, sizeof(out));
+    else if (!strcmp(what, "logout")) n = bambu_web_logout(out, sizeof(out));
+    else n = snprintf(out, sizeof(out), "{\"ok\":false,\"step\":\"\",\"msg\":\"unknown action\"}");
+    if (cJSON_IsString(jp) && jp->valuestring) memset(jp->valuestring, 0, strlen(jp->valuestring));
+    cJSON_Delete(root);
+    memset(body, 0, sizeof(body)); // it held the password
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, out, n);
+}
+
+// fork.10: Sleep. The reply goes first; sensor_task waits 1.5 s before it
+// stops the web server and WiFi.
+static esp_err_t h_sleep(httpd_req_t *req)
+{
+    if (!s_sleep || !s_sleep()) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "cannot sleep now");
+        return ESP_FAIL;
+    }
+    return httpd_resp_sendstr(req, "Going to sleep: the web page stops answering. Touch the screen to wake it.");
+}
+
+void webcfg_stop(void)
+{
+    if (!s_server) return;
+    httpd_stop(s_server);
+    s_server = NULL;
+    ESP_LOGI(TAG, "web server stopped");
+}
+
 esp_err_t webcfg_start(webcfg_sample_fn get_sample)
 {
     s_get_sample = get_sample;
+    if (s_server) return ESP_OK; // fork.10: already running
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;          // OTA and cJSON need headroom
-    cfg.max_uri_handlers = 20;     // 16 routes in use; headroom for more
+    cfg.max_uri_handlers = 24;     // fork.10: 19 routes in use; headroom for more
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 10;
     cfg.send_wait_timeout = 10;
@@ -1311,6 +1492,9 @@ esp_err_t webcfg_start(webcfg_sample_fn get_sample)
         {.uri = "/api/tapo",      .method = HTTP_POST, .handler = h_tapo},
         {.uri = "/api/reboot",    .method = HTTP_POST, .handler = h_reboot},
         {.uri = "/api/ota",       .method = HTTP_POST, .handler = h_ota},
+        {.uri = "/api/sleep",     .method = HTTP_POST, .handler = h_sleep},   // fork.10
+        {.uri = "/api/printer",   .method = HTTP_GET,  .handler = h_printer_get},  // fork.10
+        {.uri = "/api/printer",   .method = HTTP_POST, .handler = h_printer_post}, // fork.10
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
         ESP_RETURN_ON_ERROR(httpd_register_uri_handler(s_server, &routes[i]),

@@ -32,5 +32,11 @@ const char *net_ap_ssid(void);  // portal SSID
 // erratic.
 void net_set_power_save(bool enabled);
 
+// fork.10 sleep mode: radio off (station and setup portal), and back on with
+// the saved settings. While stopped, disconnect events are ignored (no
+// retries, no portal).
+void net_stop(void);
+void net_resume(void);
+
 // Optional callback when SNTP syncs (to set the RTC).
 void net_set_time_sync_cb(void (*cb)(void));

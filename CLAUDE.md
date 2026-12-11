@@ -87,6 +87,9 @@ would need a direction flag in `alarm_rule_t` (open item).
 - **The Spanish and German columns of `i18n.c` stay in Spanish and German.**
   The fork translated comments, logs and the web panel to English, but the
   display's language tables are translations on purpose.
+  **Owner, 11-12-2026: no more translations.** New screen strings are English
+  only: put the same English text in all three columns. Do not spend effort
+  looking up or writing Spanish/German.
 - **No writing to NVS from the UI loop**: it freezes both cores for ~1 s.
   `settings_save()` is only called from the web server.
 - **New `settings_t` fields always go at the END** of the struct.
@@ -99,7 +102,7 @@ Summary only; the authoritative record of what changed, why, which files, and
 what is still unverified is the **Changelog at the end of README.md**. Keep it
 updated with every change (newest first, Keep a Changelog format), and bump
 the `-fork.N` suffix of `APP_VERSION` in `main/version.h` per batch. Current:
-`1.7.3-fork.3`.
+`1.7.3-fork.10`.
 
 - **English**: display defaults to English (`settings.c`, `i18n.c`); web
   panel, server messages, sensor status text, HA entity names, comments, logs
@@ -752,6 +755,47 @@ sending it. LVGL's `lv_snapshot` of the screen never includes the top layer.
     only). Owner asked: clock mode on battery shows a small battery level
     and goes black after 3 min (done in fork.9.1); web history checkbox per
     reading (done).
+  - **fork.9.1 device test (10-12-2026): passed** (battery test skipped, no
+    battery yet). Boot log: "LVGL memory: C heap", "large text: on" (owner
+    now sees the difference). Still need the "boot complete (free internal
+    heap ...)" line to compare with the 82 KB before the allocator change.
+    Owner requests for the next fork:
+    (a) web history: auto-ranging time axis (the x axis spans from the first
+        data point to now, growing until it reaches the selected period, so
+        a fresh boot is not a squashed line at the right edge), y-axis
+        numbers, and hover / tap readout of the values at that time;
+    (b) asked whether the panel can open from a swipe down that starts lower
+        (near the middle). Proposed: open from anywhere in the top two
+        thirds of the screen (start above y = +80) instead of above y = -60;
+        closing already works by dragging up anywhere on the panel's
+        background. Waiting for his answer.
+    Confirmed: the clock-mode battery level shows only on battery (battery
+    present and no USB), never when plugged in.
+  - **Bambu requirement (owner, 10-12-2026):** the device must notice a
+    printer that is switched on later (e.g. a day after boot) and connect by
+    itself: keep the cloud MQTT session up with reconnect backoff, and poll
+    at a modest interval (e.g. request a full status / check the device's
+    online flag every 1-5 minutes) rather than giving up after boot.
+  - **Decisions 10-12-2026 (owner), after the printer mockups** (design canvas
+    "AirRing printer monitoring mockups" in his claude.ai artifacts):
+    fork.10 = panel opens from the top two-thirds, auto-closes after 20 s,
+    opening it silences the alarm, status adds battery voltage, uptime and
+    last fan clean, Clean fan button, fan plug state checked in the
+    background on open with a "Turn plug on/off" button that ALWAYS
+    overrides the automation, web history auto-range x axis + y numbers +
+    hover/tap readout. Dim after stays web-only.
+    Later: a simple SLEEP button (web page and panel) = clock and date only,
+    no sensor, no connections. NO temperature/humidity line on every page.
+    Bambu: mockups approved (print status page in three states, AMS page,
+    web Printer section) EXCEPT drop the filament % values (not tracked).
+    Jump to the print page when a print starts. Print page shows "idle" or
+    "offline" when nothing prints. If the screen dims while on the print
+    page during a print, show a second idle view with the printer values
+    plus CO2, PM and VOC; from any other page, the normal idle view.
+    Fan-off countdown after a failed or cancelled print only if the print
+    actually started. Manual plug button overrides the automation.
+    Owner is worried about token use: keep Bambu work in small, testable
+    forks.
   - Still open from the original panel spec (fork.8 built a reduced panel):
     dimmed-brightness slider, Dim-after stepper, 1-min auto-close, last fan
     clean + Clean fan now, battery voltage, uptime, Tapo state (background
@@ -1044,16 +1088,132 @@ b01e1d3 (v1.7.9, 18-11-2026):
 - fork.3: the settings-POST vs weekly-fan-clean race (`last_fan_clean` is now
   preserved when the POST publishes its copy).
 
-## Handoff: next steps for whoever picks this up
+## Handoff: next steps for whoever picks this up (updated 11-12-2026)
 
-1. Read "Project context" below and the README Changelog.
-2. Run `test/host/run.sh` (should print ALL HOST CHECKS PASSED).
-3. Do "Open items" A and B with him (he asked for them), then work through
-   `docs/FORK_TEST_PLAN.md` with him, reviewing what he sends back.
-4. Then implement "Agreed next features" (when he asks), checking layout in
-   the simulator.
-4. The owner builds on his personal machine and will ask for a review of the
-   build output.
+**Where things stand:** fork.10 (`1.7.3-fork.10`) was built in the sandbox
+on 11-12-2026 from the list below and delivered as `Monitor-SEN66-fork.10.zip`
+plus the extracted files in the shared folder. **Not yet compiled with ESP-IDF
+or flashed.** Everything is in the README Changelog. Next: the owner builds
+(delete `sdkconfig` first: new mbedTLS settings; `git rm main/mic.c
+main/mic.h main/fork_features.h`), fix compile errors, then his device test,
+then Bambu phase 1b. fork.9.1 was the last version tested on the device.
+
+**fork.10 facts for the next person:**
+- Sleep runs entirely in `sensor_task` (`s_sleep_req`, `sleep_enter/leave`);
+  the UI only shows the view (`ui_sleep_show`) and calls back.
+- `tapo_run()` has a mutex now; `tapo_last()/tapo_busy()` feed the panel.
+  The panel's plug worker is an on-demand task in `app_main.c`.
+- Bambu: `bambu.c` (ESP-IDF glue: HTTPS sign-in from the web server task,
+  MQTT session driven by `bambu_tick()` in a 4 KB task) and `bambu_proto.c`
+  (pure parsing, host-tested). Never call esp-mqtt while holding `s_mx`
+  (esp-mqtt holds its own lock while dispatching events: deadlock).
+  `/api/printer` GET/POST. Settings fields appended: `printer_monitoring`,
+  `bambu_region`, `bambu_email`, `bambu_user`, `bambu_serial`; token under
+  NVS key `bambu_tok`. No refresh-token handling: when the token expires
+  (~90 days) the page says sign in again.
+- Host tests: `test/host/fake_bambu.py`, `harness_bambu.c`; `swipe_test`
+  has 72 checks.
+
+**How the owner works (keep it):**
+- He keeps the repo in a folder on his work laptop
+  (`Monitor-SEN66-Fork` under OneDrive, `Documents\Ben's Stuff\Personal`)
+  and shares that folder with the chat. That folder holds the extracted
+  repo (it IS the source of truth now; the old chat's git history is gone),
+  this CLAUDE.md, the latest fork zip, and old zips in
+  `_backup_2026-12-09\old-zips`. The previous chat wrote the zip and the
+  extracted files straight into that folder through the desktop app's
+  folder link; he also downloads the zip from the chat. Either is fine.
+- He builds on his PERSONAL Windows PC: repo at `D:\Github_Repos\Monitor-SEN66`
+  (his public fork, github.com/orbitinstasis/Monitor-SEN66), ESP-IDF 5.5.6 at
+  `C:\Espressif`, "ESP-IDF 5.5 PowerShell", board on COM7. He copies the zip
+  contents over the repo, commits from his personal GitHub account (NEVER
+  push or use GitHub write tools; read the fork anonymously only; keep it
+  away from his work GitHub), then `idf.py build` and
+  `idf.py -p COM7 flash monitor`.
+- When a build setting changes in `sdkconfig.defaults`, tell him to DELETE
+  `sdkconfig` once before building (it is not in git, and an existing one
+  does not pick up new defaults). Done for fork.9 (LV_USE_SNAPSHOT) and
+  fork.9.1 (LV_USE_CLIB_MALLOC).
+- Each fork: version bump, README Changelog entry (date, why, files),
+  CLAUDE.md notes, `test/host/run.sh` passing, zip WITHOUT the docx/xlsx
+  and without `dependencies.lock`, and a SHORT test table in the chat (not
+  Excel). Show mockups before any new screens or web sections. He watches
+  token cost: keep batches testable and replies short.
+
+**Checking work in the sandbox (no ESP-IDF there):**
+- `test/host/run.sh`: alarm logic, web page (incl. its JavaScript),
+  settings, Tapo against a fake plug, fuzzing, ui.c type check.
+- The headless simulator needs LVGL **v9.5.0** source: the old chat ran
+  `git clone --depth 1 --branch v9.5.0 https://github.com/lvgl/lvgl` into
+  /home/claude/lvgl. **If that download fails or is blocked, STOP and ask
+  the owner** (owner's instruction, 10-12-2026): do not rebuild LVGL some
+  other way, do not start anything from scratch and do not carry on
+  without it where renders or the real-LVGL compile are needed. Ask him to
+  copy the folder `D:\Github_Repos\Monitor-SEN66\managed_components\lvgl__lvgl`
+  (created by his first `idf.py build`) into the shared folder, then use
+  that copy. Then `sim/build_headless.sh <lvgl dir>` builds `sen66_sim` (renders:
+  `--page N --shots DIR 1`, env `PANEL=1`, `CLOCK=1`, `LARGE=1`,
+  `BATTERY=low`, `LIVEBLUR=1`; PANEL/CLOCK captures write `frame_N.bmp`) and
+  `swipe_test` (scripted touch, 38 checks, all must say what they expect).
+- Compile `main/ui.c` with `-Wall -Wextra -Werror` against real LVGL in
+  both LV_USE_SNAPSHOT 0/1 and builtin/clib malloc configs (see fork.9.1).
+- LESSON: the simulator uses the C heap, so LVGL memory exhaustion never
+  shows there (fork.9 freeze). Think through big LVGL allocations.
+
+**fork.10 contents (agreed 10-12-2026; DONE 11-12-2026, see the README):**
+1. Panel opens from a downward drag starting anywhere in the top two
+   thirds (start above y = +80 from the centre); auto-closes after 20 s
+   untouched; opening it silences a ringing alarm.
+2. Panel status adds battery voltage, uptime and last fan-clean date, plus
+   a Clean fan button (reuse the web's fan-clean request path).
+3. Fan plug in the panel: on open, a BACKGROUND task (never LVGL or the web
+   thread) calls `tapo_run(TAPO_STATUS)`; show "Fan plug: checking...",
+   then "on"/"off" with a "Turn plug off/on" button, or "no answer" with
+   "Check again". Add the planned MUTEX to tapo_run first (web and panel can
+   call it at once). The manual button always wins over the printer
+   automation until the next print event.
+4. Web history: auto-ranging time axis (first data point to now, growing to
+   the chosen period), y-axis numbers when units match, hover/tap readout
+   of every ticked reading at that time.
+5. SLEEP button in the web page and the panel: screen shows only clock and
+   date (clock-mode brightness; on battery black after 3 min like clock
+   mode); SEN66 measurement stopped (its fan stops), WiFi off, MQTT/Tapo/web
+   off, no alarms. Wake only by touch (agreed: no web wake). On wake,
+   restart measurement and WiFi; VOC/NOx read 0 for ~45 s.
+6. Remove the microphone and noise feature FULLY (owner: "totally useless").
+   It is already off at run time (`FEATURE_MICROPHONE 0`): remove `mic.c`
+   from the build, the noise page and idle-view noise row, the noise alarm
+   rule from the web table, the noise calibration field, noise in history
+   checkboxes and MQTT discovery. KEEP `AIR_NOISE` in the `air_metric_t`
+   enum and the settings blob layout (alarm_rule[] is sized by
+   AIR_METRIC_COUNT and settings fields after it would move: owners would
+   lose their settings). `pages_mask` bit 5 stays reserved. The ES8311
+   speaker (alarms) stays.
+7. Boot memory report: log free internal heap before/after each subsystem
+   (display, WiFi, web server, sensor, sound, Bambu) so the owner can see
+   what costs what. Last measured: 94 KB free internal at boot (fork.9.1).
+8. **Bambu phase 1a** (cloud only, no screen, no fan automation yet):
+   web "Printer" section per the approved mockup (design canvas "AirRing
+   printer monitoring mockups" in his claude.ai artifacts) minus filament
+   %: master "Printer monitoring" switch, sign-in with email + password +
+   emailed code (password goes only to api.bambulab.com over HTTPS with
+   certificate check, and is NOT stored; store the token), printer list
+   and choice, cloud MQTT over TLS, a live status card (state, %, file,
+   layer, time left, temps, AMS slots, alerts, connection, last update).
+   It must notice a printer switched on later: keep the session with
+   reconnect backoff and request status / check online every 1-5 min.
+   Put mbedTLS buffers in PSRAM (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`,
+   needs the sdkconfig delete) and parse the large status JSON in PSRAM.
+   PrintSphere (v1.7.9, FNCL licence) is a PROTOCOL REFERENCE only: own C
+   implementation. Test against a fake server in test/host (the sandbox
+   cannot reach Bambu). Expect on-device fix rounds.
+Then: 1b (print page in three states, second idle view while printing,
+jump to the print page at print start, idle/offline text, fan follows
+the printer with off-delay, countdown only if the print really started),
+phase 2 (AMS page, printer selection), phase 3 (six chimes), setup screen
++ WPA2 setup AP + WiFi scan, own web installer, display-memory review.
+Dropped: temperature/humidity line on every page, model render, local
+mode, camera, PIN.
 
 ## Project context: why this device exists (the window fume extraction project)
 

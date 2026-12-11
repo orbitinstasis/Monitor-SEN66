@@ -9,7 +9,7 @@ typedef uint32_t lv_part_t; typedef uint32_t lv_style_selector_t; typedef uint8_
 typedef struct { lv_color_t color; } lv_chart_series_t;
 typedef enum { LV_CHART_AXIS_PRIMARY_Y=0, LV_CHART_AXIS_SECONDARY_Y=1 } lv_chart_axis_t;
 typedef enum { LV_CHART_TYPE_LINE=1 } lv_chart_type_t; typedef enum { LV_CHART_UPDATE_MODE_SHIFT=0 } lv_chart_update_mode_t;
-typedef enum { LV_ALIGN_CENTER=9, LV_ALIGN_BOTTOM_MID=5, LV_ALIGN_OUT_BOTTOM_MID=15, LV_ALIGN_OUT_LEFT_MID=17 } lv_align_t;
+typedef enum { LV_ALIGN_CENTER=9, LV_ALIGN_BOTTOM_MID=5, LV_ALIGN_OUT_BOTTOM_MID=15, LV_ALIGN_OUT_LEFT_MID=17, LV_ALIGN_RIGHT_MID=8 } lv_align_t;
 typedef enum { LV_ANIM_OFF=0, LV_ANIM_ON=1 } lv_anim_enable_t; typedef enum { LV_DIR_HOR=3 } lv_dir_t;
 typedef enum { LV_EVENT_PRESSED=1, LV_EVENT_PRESSING=2, LV_EVENT_CLICKED=7, LV_EVENT_RELEASED=8, LV_EVENT_SCROLL_BEGIN=10, LV_EVENT_SCROLL_END=11, LV_EVENT_SCROLL_THROW_BEGIN=12, LV_EVENT_VALUE_CHANGED=35 } lv_event_code_t;
 typedef enum { LV_OBJ_FLAG_HIDDEN=1, LV_OBJ_FLAG_CLICKABLE=2, LV_OBJ_FLAG_SCROLLABLE=16 } lv_obj_flag_t;
@@ -40,7 +40,7 @@ void lv_chart_set_update_mode(lv_obj_t*,lv_chart_update_mode_t); void lv_chart_s
 uint32_t lv_display_get_inactive_time(lv_display_t*); void lv_display_trigger_activity(lv_display_t*);
 lv_obj_t *lv_label_create(lv_obj_t*); char *lv_label_get_text(const lv_obj_t*); void lv_label_set_text(lv_obj_t*,const char*);
 lv_obj_t *lv_layer_top(void); void *lv_obj_add_event_cb(lv_obj_t*,lv_event_cb_t,lv_event_code_t,void*);
-void lv_obj_add_flag(lv_obj_t*,lv_obj_flag_t); void lv_obj_remove_flag(lv_obj_t*,lv_obj_flag_t);
+void lv_obj_add_flag(lv_obj_t*,lv_obj_flag_t); void lv_obj_remove_flag(lv_obj_t*,lv_obj_flag_t); bool lv_obj_has_flag(const lv_obj_t*,lv_obj_flag_t); lv_obj_t *lv_obj_get_parent(const lv_obj_t*);
 void lv_obj_align(lv_obj_t*,lv_align_t,int32_t,int32_t); void lv_obj_align_to(lv_obj_t*,const lv_obj_t*,lv_align_t,int32_t,int32_t);
 void lv_obj_center(lv_obj_t*); lv_obj_t *lv_obj_create(lv_obj_t*); lv_obj_t *lv_obj_get_child(const lv_obj_t*,int32_t);
 lv_color_t lv_obj_get_style_arc_color(const lv_obj_t*,lv_part_t); lv_color_t lv_obj_get_style_text_color(const lv_obj_t*,lv_part_t);

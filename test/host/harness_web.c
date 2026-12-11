@@ -9,7 +9,8 @@
 // ---------- fake http
 static char OUT[65536]; static size_t OUTN; static int OUTERR;
 static const char *QUERY;
-esp_err_t httpd_start(httpd_handle_t*h,const httpd_config_t*c){(void)h;(void)c;return ESP_OK;}
+esp_err_t httpd_start(httpd_handle_t*h,const httpd_config_t*c){(void)c;*h=(httpd_handle_t)1;return ESP_OK;}
+static int STOPPED; esp_err_t httpd_stop(httpd_handle_t h){(void)h;STOPPED++;return ESP_OK;}
 esp_err_t httpd_register_uri_handler(httpd_handle_t h,const httpd_uri_t*u){(void)h;(void)u;return ESP_OK;}
 esp_err_t httpd_req_get_url_query_str(httpd_req_t*r,char*b,size_t n){if(!r->query)return ESP_ERR_NOT_FOUND;snprintf(b,n,"%s",r->query);return ESP_OK;}
 esp_err_t httpd_query_key_value(const char*q,const char*k,char*v,size_t n){size_t kl=strlen(k);const char*p=q;
@@ -21,10 +22,18 @@ esp_err_t httpd_resp_send_err(httpd_req_t*r,httpd_err_code_t c,const char*m){(vo
 esp_err_t httpd_resp_sendstr(httpd_req_t*r,const char*s){return httpd_resp_send(r,s,-1);}
 esp_err_t httpd_resp_set_hdr(httpd_req_t*r,const char*a,const char*b){(void)r;(void)a;(void)b;return ESP_OK;}
 esp_err_t httpd_resp_set_type(httpd_req_t*r,const char*t){(void)r;(void)t;return ESP_OK;}
+// ---------- fork.10: Bambu web side (the real one is tested in harness_bambu.c)
+static char LAST_EM[80],LAST_PW[80],LAST_CODE[16],LAST_SERIAL[32]; static int LAST_REG=-1;
+int bambu_web_state(char*o,size_t n){return snprintf(o,n,"{\"enabled\":false,\"conn\":\"off\",\"printers\":[],\"printer\":{}}");}
+int bambu_web_login(const char*e,const char*p,int r,char*o,size_t n){snprintf(LAST_EM,sizeof LAST_EM,"%s",e);snprintf(LAST_PW,sizeof LAST_PW,"%s",p);LAST_REG=r;return snprintf(o,n,"{\"ok\":true,\"step\":\"code\",\"msg\":\"sent\"}");}
+int bambu_web_code(const char*c,char*o,size_t n){snprintf(LAST_CODE,sizeof LAST_CODE,"%s",c);return snprintf(o,n,"{\"ok\":true,\"step\":\"done\",\"msg\":\"in\"}");}
+int bambu_web_select(const char*s,char*o,size_t n){snprintf(LAST_SERIAL,sizeof LAST_SERIAL,"%s",s);return snprintf(o,n,"{\"ok\":true}");}
+int bambu_web_list(char*o,size_t n){return snprintf(o,n,"{\"ok\":true}");}
+int bambu_web_logout(char*o,size_t n){return snprintf(o,n,"{\"ok\":true}");}
+static bool SLEEP_OK=true; static int SLEEPS; static bool sleep_fn(void){SLEEPS++;return SLEEP_OK;}
 // ---------- other deps
 void display_set_brightness(uint8_t b){(void)b;}
 bool ha_mqtt_connected(void){return false;}
-float mic_level_dbfs(void){return NAN;} float mic_peak_dbfs(void){return NAN;} const char *mic_status(void){return "ok";}
 const char *net_device_id(void){return "abc123";} const char *net_ip(void){return "192.168.1.5";} int net_rssi(void){return -60;}
 static pmu_status_t PMU; static bool PMU_OK=true;
 bool pmu_available(void){return PMU_OK;} esp_err_t pmu_read(pmu_status_t*o){*o=PMU;return ESP_OK;}
@@ -57,6 +66,7 @@ esp_err_t nvs_set_u8(nvs_handle_t h,const char*k,uint8_t v){(void)h;(void)k;VER=
 esp_err_t nvs_get_blob(nvs_handle_t h,const char*k,void*o,size_t*n){(void)h;if(strcmp(k,"cfg"))return ESP_ERR_NVS_NOT_FOUND;if(!HAVE_BLOB)return ESP_ERR_NVS_NOT_FOUND;if(*n<BLOBN)return ESP_FAIL;memcpy(o,BLOB,BLOBN);*n=BLOBN;return ESP_OK;}
 esp_err_t nvs_set_blob(nvs_handle_t h,const char*k,const void*d,size_t n){(void)h;if(strcmp(k,"cfg"))return ESP_OK;memcpy(BLOB,d,n);BLOBN=n;HAVE_BLOB=1;return ESP_OK;}
 esp_err_t nvs_commit(nvs_handle_t h){(void)h;return ESP_OK;}
+esp_err_t nvs_erase_key(nvs_handle_t h,const char*k){(void)h;(void)k;return ESP_OK;}
 
 static void dump(const char *path){FILE*f=fopen(path,"w");fwrite(OUT,1,OUTN,f);fclose(f);}
 static int post(const char *body){httpd_req_t r={0};r.body=body;r.content_len=strlen(body);OUTERR=0;OUTN=0;return h_settings_post(&r);}
@@ -129,6 +139,22 @@ int main(int argc,char**argv){
   memcpy(BLOB,c,old); BLOBN=old; HAVE_BLOB=1; HAVE_VER=1; VER=1; settings_load(); c=settings_get();
   assert(c->brightness==126 && c->brightness_min==SETTINGS_BRIGHTNESS_MIN_DEFAULT && c->show_units && c->alarm_quiet_min==ALARM_QUIET_DEFAULT_MIN);
   puts("fork.6 settings, state and migration OK");
+  // fork.10: /api/printer passes the sign-in fields through; /api/sleep asks; stop/start
+  { httpd_req_t r={0}; const char *b="{\"email\":\"b@x.com\",\"password\":\"p\\\"w d\",\"region\":1}";
+    r.body=b; r.content_len=strlen(b); r.query="do=login"; h_printer_post(&r);
+    assert(!strcmp(LAST_EM,"b@x.com") && !strcmp(LAST_PW,"p\"w d") && LAST_REG==1 && strstr(OUT,"\"step\":\"code\""));
+    const char *b2="{\"code\":\"123456\"}"; httpd_req_t r2={0}; r2.body=b2; r2.content_len=strlen(b2); r2.query="do=code";
+    h_printer_post(&r2); assert(!strcmp(LAST_CODE,"123456"));
+    httpd_req_t r3={0}; r3.query="do=bogus"; h_printer_post(&r3); assert(strstr(OUT,"unknown action"));
+    get(h_printer_get,NULL); assert(strstr(OUT,"\"conn\":\"off\""));
+    post("{\"printer_monitoring\":1,\"bambu_region\":7}"); assert(c->printer_monitoring && c->bambu_region==0);
+    get(h_settings_get,NULL); assert(strstr(OUT,"\"printer_monitoring\":1"));
+    get(h_sleep,NULL); assert(OUTERR==500); // no callback yet
+    webcfg_set_sleep(sleep_fn); get(h_sleep,NULL); assert(!OUTERR && SLEEPS==1 && strstr(OUT,"Touch the screen"));
+    SLEEP_OK=false; get(h_sleep,NULL); assert(OUTERR==500);
+    assert(webcfg_start(NULL)==ESP_OK); webcfg_stop(); webcfg_stop(); assert(STOPPED==1); assert(webcfg_start(NULL)==ESP_OK);
+    get(h_state,NULL); assert(strstr(OUT,"\"heap_kb\":94") && !strstr(OUT,"noise") && !strstr(OUT,"\"mic\""));
+    puts("fork.10 printer, sleep and state OK"); }
   if(form){ settings_defaults(c); post(form); printf("browser form POST: %zu bytes -> %s (err %d)\n",strlen(form),OUT,OUTERR);
     // whatever came in, what is stored must be valid
     for(int m=0;m<AIR_METRIC_COUNT;m++){ const alarm_limits_t*l=alarm_rule_limits((air_metric_t)m); const alarm_rule_t*r=&c->alarm_rule[m];

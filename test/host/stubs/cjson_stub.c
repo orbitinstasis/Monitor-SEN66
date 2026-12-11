@@ -27,3 +27,6 @@ int cJSON_IsNumber(const cJSON *c){return c&&c->type==cJSON_NumberT;}
 int cJSON_IsString(const cJSON *c){return c&&c->type==cJSON_StringT;}
 int cJSON_IsBool(const cJSON *c){return c&&(c->type==cJSON_TrueT||c->type==cJSON_FalseT);}
 int cJSON_IsTrue(const cJSON *c){return c&&c->type==cJSON_TrueT;}
+int cJSON_IsArray(const cJSON *c){return c&&c->type==cJSON_ArrayT;}
+int cJSON_IsObject(const cJSON *c){return c&&c->type==cJSON_ObjectT;}
+void cJSON_InitHooks(cJSON_Hooks *h){(void)h;}

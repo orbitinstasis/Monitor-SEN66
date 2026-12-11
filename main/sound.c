@@ -1,7 +1,6 @@
 #include "sound.h"
 #include "board.h"
 #include "alarm_config.h"
-#include "fork_features.h"
 
 #include <math.h>
 #include <string.h>
@@ -23,7 +22,6 @@ static const char *TAG = "sound";
 #define MCLK_MULT   256
 
 static i2s_chan_handle_t s_tx;
-static i2s_chan_handle_t s_rx;
 static i2c_master_dev_handle_t s_codec;
 static QueueHandle_t s_queue;
 static bool s_ready;
@@ -160,23 +158,13 @@ static void ring_loop(void)
     if (amp_on) gpio_set_level(BOARD_I2S_PIN_PA_EN, 0);
 }
 
-// Without microphones the transmit channel runs only while a sound plays
-// (upstream's behaviour before the sound meter existed). An enabled I2S
-// channel holds the CPU clock at maximum, so this is what lets frequency
-// scaling save power between alerts.
-static void tx_on(void)
-{
-#if !FEATURE_MICROPHONE
-    i2s_channel_enable(s_tx);
-#endif
-}
-
-static void tx_off(void)
-{
-#if !FEATURE_MICROPHONE
-    i2s_channel_disable(s_tx);
-#endif
-}
+// The transmit channel runs only while a sound plays (upstream's behaviour
+// before the sound meter existed). An enabled I2S channel holds the CPU clock
+// at maximum, so this is what lets frequency scaling save power between
+// alerts. fork.10: the microphones and sound meter are gone, so there is no
+// receive channel needing the clocks to run all the time.
+static void tx_on(void) { i2s_channel_enable(s_tx); }
+static void tx_off(void) { i2s_channel_disable(s_tx); }
 
 static void sound_task(void *arg)
 {
@@ -203,6 +191,8 @@ static void sound_task(void *arg)
         // and WS, and without them the microphones' ES7210 delivers nothing.
         // With auto_clear it sends silence, which cannot be heard because the
         // amplifier is still off.
+        // (fork.10: comment above is upstream's; with no microphones the
+        // channel now stops between sounds.)
         tx_on();
         gpio_set_level(BOARD_I2S_PIN_PA_EN, 1);
         for (const tone_t *t = seq; t->hz || t->gap_ms; t++) play_tone(t);
@@ -222,15 +212,8 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus)
 
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
-    // BOTH channels of the same port are created: the microphones (ES7210)
-    // share MCLK, BCLK and WS with the speaker (ES8311), so the input cannot
-    // go on another port. mic.c is what uses it.
-#if FEATURE_MICROPHONE
-    ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_tx, &s_rx), TAG, "i2s chan");
-#else
-    // No microphones (fork_features.h): transmit channel only.
+    // fork.10: transmit channel only (the microphones were removed).
     ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_tx, NULL), TAG, "i2s chan");
-#endif
 
     i2s_std_config_t std_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE),
@@ -247,17 +230,6 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus)
     std_cfg.clk_cfg.mclk_multiple = MCLK_MULT;
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_tx, &std_cfg), TAG, "i2s std");
 
-    // Reception is stereo even though only one microphone matters: the chip
-    // outputs two slots and the second is not a mic, it is the playback
-    // reference. Discarding it is mic.c's job.
-#if FEATURE_MICROPHONE
-    i2s_std_config_t rx_cfg = std_cfg;
-    rx_cfg.slot_cfg = (i2s_std_slot_config_t)
-        I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
-    rx_cfg.gpio_cfg.dout = I2S_GPIO_UNUSED;
-    rx_cfg.gpio_cfg.din  = BOARD_I2S_PIN_DIN;
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_rx, &rx_cfg), TAG, "i2s std rx");
-#endif
 
     const i2c_device_config_t dev_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
@@ -274,12 +246,6 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus)
     ESP_RETURN_ON_ERROR(codec_init(), TAG, "codec");
     sound_set_volume(s_volume);
 
-#if FEATURE_MICROPHONE
-    // Always on: in full duplex the transmit channel generates the clocks the
-    // microphones need.
-    ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx), TAG, "i2s tx enable");
-#endif
-
     s_queue = xQueueCreate(4, sizeof(sound_effect_t));
     ESP_RETURN_ON_FALSE(s_queue, ESP_ERR_NO_MEM, TAG, "queue");
     // On core 0 with networking: core 1 handles the display and the sensor.
@@ -292,7 +258,6 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus)
 
 bool sound_available(void) { return s_ready; }
 
-i2s_chan_handle_t sound_i2s_rx(void) { return s_rx; }
 
 void sound_play(sound_effect_t fx)
 {

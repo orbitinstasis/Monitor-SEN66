@@ -1,4 +1,5 @@
 #pragma once
+#include <stddef.h>
 // Minimal cJSON stand-in for host tests: objects, arrays, strings, numbers,
 // booleans and null. Only the functions the firmware uses.
 typedef struct cJSON { int type; char *string; char *valuestring; double valuedouble; int valueint;
@@ -17,3 +18,7 @@ int cJSON_IsNumber(const cJSON *c);
 int cJSON_IsString(const cJSON *c);
 int cJSON_IsBool(const cJSON *c);
 int cJSON_IsTrue(const cJSON *c);
+int cJSON_IsArray(const cJSON *c);
+int cJSON_IsObject(const cJSON *c);
+typedef struct cJSON_Hooks { void *(*malloc_fn)(size_t sz); void (*free_fn)(void *ptr); } cJSON_Hooks;
+void cJSON_InitHooks(cJSON_Hooks *hooks);

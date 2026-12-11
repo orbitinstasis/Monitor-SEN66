@@ -8,8 +8,8 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
-struct esp_http_client { esp_http_client_config_t cfg; char host[64]; int port; char path[256]; char hdrs[1024];
-  int fd; int status; long clen; long got; char pre[8192]; int pre_n, pre_pos; };
+struct esp_http_client { esp_http_client_config_t cfg; char host[64]; int port; char path[256]; char hdrs[3072];
+  int fd; int status; long clen; long got; char pre[16384]; int pre_n, pre_pos; };
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *cfg){
   struct esp_http_client *c=calloc(1,sizeof *c); c->cfg=*cfg; c->fd=-1; c->port=80;
   const char *u=cfg->url; if(strncmp(u,"http://",7)) {free(c);return NULL;} u+=7;
@@ -23,7 +23,8 @@ esp_err_t esp_http_client_open(esp_http_client_handle_t c,int len){
   if(getaddrinfo(c->host,ps,&hints,&res))return ESP_FAIL; c->fd=socket(AF_INET,SOCK_STREAM,0);
   struct timeval tv={c->cfg.timeout_ms/1000,(c->cfg.timeout_ms%1000)*1000}; setsockopt(c->fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof tv);
   if(connect(c->fd,res->ai_addr,res->ai_addrlen)){freeaddrinfo(res);return ESP_FAIL;} freeaddrinfo(res);
-  char req[2048]; int n=snprintf(req,sizeof req,"POST %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nContent-Length: %d\r\n%s\r\n",c->path,c->host,len,c->hdrs);
+  char req[4096]; int n=snprintf(req,sizeof req,"%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nContent-Length: %d\r\n%s\r\n",
+    c->cfg.method==HTTP_METHOD_GET?"GET":"POST",c->path,c->host,len,c->hdrs);
   return send(c->fd,req,n,0)==n?ESP_OK:ESP_FAIL; }
 int esp_http_client_write(esp_http_client_handle_t c,const char*b,int len){ return (int)send(c->fd,b,len,0); }
 int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c){

@@ -26,7 +26,18 @@ CONFIG_FREERTOS_HZ=1000
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 
 # TLS needs contiguous internal RAM; do not waste it on other things
-CONFIG_MBEDTLS_SSL_MAX_CONTENT_LEN=8192
+# fork.10 (Bambu cloud): mbedTLS allocates in PSRAM, buffers only while in
+# use, 16 KB incoming records (the broker sends full-size ones) and 4 KB out.
+# An existing sdkconfig does not pick these up: delete it once and rebuild.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
+CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
 
 # The web server serves a config page with several fields
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024

@@ -35,8 +35,9 @@
 // coordinates derive from this.
 #define RING_INNER_R ((RING_D) / 2 - 22)
 
-// Noise goes LAST so the bits of already-saved pages_mask values do not move.
-enum { PAGE_SUMMARY = 0, PAGE_CO2, PAGE_PM, PAGE_GAS, PAGE_CLIMATE, PAGE_NOISE };
+// fork.10: the noise page (page 5) was removed; bit 5 of pages_mask stays
+// reserved so the bits of saved masks do not move.
+enum { PAGE_SUMMARY = 0, PAGE_CO2, PAGE_PM, PAGE_GAS, PAGE_CLIMATE };
 
 // Reusable circular gauge: 270-degree arc + value + unit.
 typedef struct {
@@ -54,6 +55,7 @@ static lv_point_t s_press_pt;
 static bool s_press_ignored;   // the press woke the screen / idle view / alarm
 static bool s_alarm_on;        // banner visible (set by ui_set_alarm)
 static bool s_clock_on;        // clock mode showing
+static bool s_sleep_on;        // fork.10: sleep view showing (clock view, no readings)
 static void (*s_set_brightness)(uint8_t);
 
 static lv_obj_t *s_tv;
@@ -69,7 +71,6 @@ static lv_obj_t *s_status_bat;
 static lv_obj_t *s_idle_panel;
 static lv_obj_t *s_idle_val[AIR_METRIC_COUNT];
 static lv_obj_t *s_idle_level;
-static lv_obj_t *s_idle_noise_name;
 static lv_obj_t *s_idle_ip;
 static bool s_idle_shown;
 static lv_obj_t *s_dots[UI_PAGE_COUNT];
@@ -80,7 +81,7 @@ static int s_col_page[UI_PAGE_COUNT];
 static int s_cols;
 static int s_cur_col;
 
-static gauge_t s_g_summary, s_g_co2, s_g_pm, s_g_voc, s_g_nox, s_g_noise;
+static gauge_t s_g_summary, s_g_co2, s_g_pm, s_g_voc, s_g_nox;
 static lv_obj_t *s_sum_center, *s_sum_sub;
 static lv_obj_t *s_sum_name[4], *s_sum_val[4];
 static lv_obj_t *s_pm_level, *s_pm_name[3], *s_pm_val[3];
@@ -94,8 +95,6 @@ static lv_obj_t *s_pm_chart;
 static lv_chart_series_t *s_pm_slot[4];
 static lv_obj_t *s_pm_dot[4];   // hue dot beside each name, by PM_M index
 static int s_pm_focus = 1;      // index into PM_M; PM2.5 at boot
-static lv_obj_t *s_noise_level, *s_noise_chart;
-static lv_chart_series_t *s_noise_ser;
 static lv_obj_t *s_cl_temp, *s_cl_hum, *s_cl_chart;
 static lv_chart_series_t *s_cl_ser, *s_cl_ser_hum;
 static lv_obj_t *s_gas_chart;
@@ -686,21 +685,6 @@ static void build_idle(lv_obj_t *scr)
     s_idle_level = make_label(s_idle_panel, &ui_font_28, 0xffffff);
     lv_obj_align(s_idle_level, LV_ALIGN_CENTER, 0, -92);
 
-    // Noise goes separately, under the traffic light, and NOT in the grid: it
-    // is not air quality and does not count towards the overall level. It
-    // would also add a tenth row that would collide with the battery indicator
-    // (y = +148).
-    s_idle_noise_name = make_label(s_idle_panel, &ui_font_14, 0x64748b);
-    lv_obj_align(s_idle_noise_name, LV_ALIGN_CENTER, -30, -64);
-    lv_obj_t *noise_row;
-    s_idle_val[AIR_NOISE] = value_unit_create(s_idle_panel, &ui_font_16,
-                                              air_metric_unit_ui(AIR_NOISE),
-                                              30, -64, &noise_row);
-    if (!s_cfg.show_idle_noise) {
-        lv_obj_add_flag(s_idle_noise_name, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(noise_row, LV_OBJ_FLAG_HIDDEN);
-    }
-
     // The IP, at the very bottom: this is the view you look at when you want
     // data, and without it you have to go to the router to find the web panel.
     // fork.6: at +126 it overlapped the bottom row's values (centred at +112,
@@ -731,21 +715,6 @@ static void build_idle(lv_obj_t *scr)
                                                  air_metric_unit_ui(orden[i]),
                                                  dx, dy + 24, NULL);
     }
-}
-
-// Same recipe as the CO2 page: full-bleed chart underneath, ring on top. In
-// amber, which is the colour the alerts already use.
-static void build_noise(lv_obj_t *tile)
-{
-    chart_create(&s_noise_chart, &s_noise_ser, tile, RING_CHART_W, 90, 0xfacc15);
-    lv_obj_align(s_noise_chart, LV_ALIGN_CENTER, 0, 100);
-
-    gauge_create(&s_g_noise, tile, RING_D, 22, &ui_font_48, &ui_font_16);
-    lv_obj_align(s_g_noise.value, LV_ALIGN_CENTER, 0, -44);
-    lv_obj_align(s_g_noise.caption, LV_ALIGN_CENTER, 0, -96);
-
-    s_noise_level = make_label(tile, &ui_font_22, 0xffffff);
-    lv_obj_align(s_noise_level, LV_ALIGN_CENTER, 0, 26);
 }
 
 static void build_chrome(lv_obj_t *scr)
@@ -837,7 +806,9 @@ static void on_activity(lv_event_t *e)
 // so sliding and the sliders stay smooth. Without the picture (no
 // LV_USE_SNAPSHOT in the LVGL config, or no buffer) it falls back to fork.8.1's
 // live backdrop blur.
-#define PANEL_OPEN_Y     (SCR_H / 2 - 60)  // press must start above y = -60
+// fork.10 (owner): the drag may start anywhere in the top two thirds of the
+// screen (above y = +80 from the centre), not just above y = -60.
+#define PANEL_OPEN_Y     (SCR_H / 2 + 80)  // press must start above y = +80
 #define PANEL_DRAG_START 12                // px down before the panel appears
 // fork.9.1: 60 -> 30. At this frame rate the last touch points before the
 // finger lifts are often missed, so a short drag measured short and the
@@ -853,11 +824,13 @@ static lv_obj_t *s_panel, *s_pnl_main, *s_pnl_about, *s_bd_img;
 static lv_obj_t *s_pnl_slider, *s_pnl_slider_ck;
 static lv_obj_t *s_pnl_units_lbl, *s_pnl_text_lbl, *s_pnl_snooze_lbl;
 static lv_obj_t *s_pnl_status, *s_pnl_restart_lbl;
+static lv_obj_t *s_pnl_plug_lbl, *s_pnl_plug_btn, *s_pnl_plug_btn_lbl; // fork.10
+static lv_obj_t *s_pnl_clean_lbl;                                     // fork.10
 static bool s_panel_open;     // committed open (not just being dragged)
 static bool s_panel_shown;    // visible at all (dragging, open or closing)
 static ui_panel_cb_t s_pcb;
 static ui_panel_info_t s_pinfo;
-static char s_pssid[33], s_pip[16], s_pmsg[48];
+static char s_pssid[33], s_pip[16], s_pmsg[48], s_pfan[24];
 static uint32_t s_restart_armed_ms;  // lv_tick when "tap again" was shown; 0 = not armed
 static uint32_t s_text_armed_ms;     // same for the large-text toggle (it restarts)
 static lv_point_t s_pnl_press;
@@ -1073,10 +1046,19 @@ static void panel_begin(int32_t y)
 
 static void panel_open(void)
 {
-    if (!s_panel) return;
+    if (!s_panel || s_sleep_on) return;
     if (!s_panel_shown) panel_begin(-SCR_H);
+    const bool was_open = s_panel_open;
     s_panel_open = true;
     panel_animate(true);
+    if (!was_open) {
+        // fork.10: the plug is checked afresh on every opening; show that at
+        // once (the next ui_set_panel_info() confirms it). app_main also
+        // silences a ringing alarm here.
+        if (s_pinfo.plug != UI_PLUG_NONE) s_pinfo.plug = UI_PLUG_CHECKING;
+        panel_refresh();
+        if (s_pcb.opened) s_pcb.opened();
+    }
 }
 
 static void panel_close(bool animate)
@@ -1112,7 +1094,7 @@ static void panel_drag_press(const lv_point_t *p, bool allowed)
     s_drag_start = *p;
     s_drag_on = false;
     s_drag_consumed = false;
-    s_drag_allowed = allowed && s_panel && !s_panel_shown && p->y < PANEL_OPEN_Y;
+    s_drag_allowed = allowed && s_panel && !s_panel_shown && !s_sleep_on && p->y < PANEL_OPEN_Y;
 }
 
 static void panel_drag_move(const lv_point_t *p)
@@ -1132,6 +1114,15 @@ static bool panel_drag_release(const lv_point_t *p)
 {
     if (!s_drag_on) return false;
     s_drag_on = false;
+    // fork.10: with the opening zone now reaching below the centre, a page
+    // swipe that starts with a downward wobble can start a panel drag. If the
+    // finger ended up more sideways than down, it was a page swipe: the
+    // panel springs back and the release is left to the page handler.
+    const int dx = p->x - s_drag_start.x, dy = p->y - s_drag_start.y;
+    if ((dx < 0 ? -dx : dx) > dy) {
+        panel_close(true);
+        return false;
+    }
     s_drag_consumed = true;
     if (p->y - s_drag_start.y >= PANEL_COMMIT_PX) panel_open();
     else panel_close(true); // spring back up
@@ -1278,6 +1269,38 @@ static void on_pnl_restart(lv_event_t *e)
     panel_refresh();
 }
 
+// fork.10: fan plug button. Its meaning follows the state it shows.
+static void on_pnl_plug(lv_event_t *e)
+{
+    (void)e;
+    const ui_plug_t st = s_pinfo.plug;
+    if (st == UI_PLUG_ON || st == UI_PLUG_OFF) {
+        if (s_pcb.plug_set) s_pcb.plug_set(st == UI_PLUG_OFF);
+    } else if (st == UI_PLUG_NO_ANSWER) {
+        if (s_pcb.plug_check) s_pcb.plug_check();
+    } else {
+        return; // checking or not configured: the button is hidden anyway
+    }
+    s_pinfo.plug = UI_PLUG_CHECKING; // shown at once; the next info confirms
+    panel_refresh();
+}
+
+static void on_pnl_clean(lv_event_t *e)
+{
+    (void)e;
+    if (s_pinfo.fan_cleaning) return;
+    if (s_pcb.fan_clean) s_pcb.fan_clean();
+    s_pinfo.fan_cleaning = true; // shown at once; the next info confirms
+    panel_refresh();
+}
+
+static void on_pnl_sleep(lv_event_t *e)
+{
+    (void)e;
+    ui_sleep_show(true); // closes the panel
+    if (s_pcb.sleep) s_pcb.sleep();
+}
+
 static lv_obj_t *pnl_button(lv_obj_t *parent, int w, int h, int dx, int dy,
                             const lv_font_t *font, lv_event_cb_t cb, lv_obj_t **lbl_out)
 {
@@ -1356,24 +1379,37 @@ static void panel_build(void)
     pnl_button(s_pnl_main, 108, 44, 0, -72, &ui_font_14, on_pnl_text, &s_pnl_text_lbl);
     pnl_button(s_pnl_main, 108, 44, 114, -72, &ui_font_14, on_pnl_snooze, &s_pnl_snooze_lbl);
 
-    s_pnl_status = make_label(s_pnl_main, &ui_font_16, 0xcbd5e1);
-    lv_obj_set_width(s_pnl_status, 340);
+    // fork.10: five status lines in 14 px (fork.8 had five in 16 px; this
+    // adds uptime, the battery voltage and the last fan clean).
+    s_pnl_status = make_label(s_pnl_main, &ui_font_14, 0xcbd5e1);
+    lv_obj_set_width(s_pnl_status, 360);
     lv_label_set_long_mode(s_pnl_status, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_text_align(s_pnl_status, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_line_space(s_pnl_status, 3, 0);
-    lv_obj_align(s_pnl_status, LV_ALIGN_CENTER, 0, 12);
+    lv_obj_set_style_text_line_space(s_pnl_status, 2, 0);
+    lv_obj_align(s_pnl_status, LV_ALIGN_CENTER, 0, 2);
 
+    // fork.10: fan plug line. The circle is ~420 px wide at y = +94.
+    s_pnl_plug_lbl = make_label(s_pnl_main, &ui_font_16, 0xe2e8f0);
+    lv_obj_align(s_pnl_plug_lbl, LV_ALIGN_RIGHT_MID, -SCR_W / 2 + 10, 76);
+    s_pnl_plug_btn = pnl_button(s_pnl_main, 136, 36, 88, 76, &ui_font_14, on_pnl_plug,
+                                &s_pnl_plug_btn_lbl);
+
+    // Clean fan, Sleep, About, Restart. ~376 px of circle at y = +138 (the
+    // buttons' bottom edge); 4 x 84 + 3 x 6 = 354.
     lv_obj_t *lb;
-    pnl_button(s_pnl_main, 128, 42, -70, 108, &ui_font_16, on_pnl_about, &lb);
+    pnl_button(s_pnl_main, 84, 36, -135, 120, &ui_font_14, on_pnl_clean, &s_pnl_clean_lbl);
+    pnl_button(s_pnl_main, 84, 36, -45, 120, &ui_font_14, on_pnl_sleep, &lb);
+    label_text(lb, T(STR_P_SLEEP));
+    pnl_button(s_pnl_main, 84, 36, 45, 120, &ui_font_14, on_pnl_about, &lb);
     label_text(lb, T(STR_P_ABOUT));
-    pnl_button(s_pnl_main, 128, 42, 70, 108, &ui_font_16, on_pnl_restart, &s_pnl_restart_lbl);
+    pnl_button(s_pnl_main, 84, 36, 135, 120, &ui_font_14, on_pnl_restart, &s_pnl_restart_lbl);
 
     l = make_label(s_pnl_main, &ui_font_14, 0x64748b);
     label_text(l, "v" APP_VERSION);
-    lv_obj_align(l, LV_ALIGN_CENTER, 0, 156);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, 160);
     l = make_label(s_pnl_main, &ui_font_14, 0x475569);
     label_text(l, T(STR_P_CLOSE_HINT));
-    lv_obj_align(l, LV_ALIGN_CENTER, 0, 178);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, 180);
 
     // About: project, where it lives, who it builds on, licence, year.
     l = make_label(s_pnl_about, &ui_font_22, 0xffffff);
@@ -1418,7 +1454,7 @@ static void panel_refresh(void)
     lv_obj_set_style_text_color(s_pnl_restart_lbl,
                                 col(s_restart_armed_ms ? 0xef4444 : 0xe2e8f0), 0);
 
-    char wifi[64], bat[48], st[300];
+    char wifi[64], bat[64], st[360], up[24];
     if (s_pinfo.wifi) {
         if (s_pinfo.rssi) snprintf(wifi, sizeof(wifi), "%s  %d dBm", s_pssid, s_pinfo.rssi);
         else snprintf(wifi, sizeof(wifi), "%s", s_pssid);
@@ -1426,19 +1462,60 @@ static void panel_refresh(void)
         snprintf(wifi, sizeof(wifi), "%s", T(STR_P_NOT_CONNECTED));
     }
     if (s_pinfo.bat_pct < 0) snprintf(bat, sizeof(bat), "%s", T(STR_P_NO_BATTERY));
-    else if (s_pinfo.charging) snprintf(bat, sizeof(bat), "%d%%  %s", s_pinfo.bat_pct, T(STR_P_CHARGING));
-    else if (s_pinfo.usb) snprintf(bat, sizeof(bat), "%d%%  %s", s_pinfo.bat_pct, T(STR_P_PLUGGED));
-    else snprintf(bat, sizeof(bat), "%d%%", s_pinfo.bat_pct);
+    else {
+        // fork.10: the voltage after the percentage
+        int l = snprintf(bat, sizeof(bat), "%d%%", s_pinfo.bat_pct);
+        if (s_pinfo.bat_mv && l > 0 && l < (int)sizeof(bat))
+            l += snprintf(bat + l, sizeof(bat) - l, "  %u.%02u V", s_pinfo.bat_mv / 1000u,
+                          (s_pinfo.bat_mv % 1000u) / 10u);
+        if (l > 0 && l < (int)sizeof(bat) && (s_pinfo.charging || s_pinfo.usb))
+            snprintf(bat + l, sizeof(bat) - l, "  %s",
+                     T(s_pinfo.charging ? STR_P_CHARGING : STR_P_PLUGGED));
+    }
+    // fork.10: uptime as "45 min", "5 h 12 min" or "3 d 4 h"
+    const uint32_t u = s_pinfo.uptime_s;
+    if (u < 3600) snprintf(up, sizeof(up), "%u min", (unsigned)(u / 60));
+    else if (u < 86400) snprintf(up, sizeof(up), "%u h %u min", (unsigned)(u / 3600), (unsigned)(u % 3600 / 60));
+    else snprintf(up, sizeof(up), "%u d %u h", (unsigned)(u / 86400), (unsigned)(u % 86400 / 3600));
 
     snprintf(st, sizeof(st),
-             "%s: %s\nIP: %s\nMQTT: %s\n%s: %s\n%s: %s",
+             "%s: %s\nIP: %s    MQTT: %s\n%s: %s    %s: %s\n%s: %s\n%s: %s",
              T(STR_P_WIFI), wifi,
              s_pip[0] ? s_pip : "-",
              !s_pinfo.mqtt_configured ? T(STR_P_NOT_SET)
                  : (s_pinfo.mqtt ? T(STR_P_CONNECTED) : T(STR_P_NOT_CONNECTED)),
              T(STR_P_SENSOR), s_pmsg[0] ? s_pmsg : T(STR_P_OK),
-             T(STR_P_BATTERY), bat);
+             T(STR_P_UPTIME), up,
+             T(STR_P_BATTERY), bat,
+             T(STR_P_FAN_CLEANED), s_pfan[0] ? s_pfan : T(STR_P_NEVER));
     label_text(s_pnl_status, st);
+
+    // fork.10: fan plug line and button
+    static const int PLUG_TXT[] = {
+        [UI_PLUG_NONE] = STR_P_NOT_SET, [UI_PLUG_CHECKING] = STR_P_PLUG_CHECKING,
+        [UI_PLUG_ON] = STR_P_PLUG_ON, [UI_PLUG_OFF] = STR_P_PLUG_OFF,
+        [UI_PLUG_NO_ANSWER] = STR_P_PLUG_NO_ANSWER,
+    };
+    const ui_plug_t pl = (s_pinfo.plug <= UI_PLUG_NO_ANSWER) ? s_pinfo.plug : UI_PLUG_NONE;
+    snprintf(buf, sizeof(buf), "%s: %s", T(STR_P_PLUG), T((str_id_t)PLUG_TXT[pl]));
+    label_text(s_pnl_plug_lbl, buf);
+    text_color(s_pnl_plug_lbl, col(pl == UI_PLUG_ON ? 0x22c55e : pl == UI_PLUG_NO_ANSWER ? 0xf59e0b
+                                   : pl == UI_PLUG_OFF ? 0xe2e8f0 : 0x94a3b8));
+    if (pl == UI_PLUG_ON || pl == UI_PLUG_OFF || pl == UI_PLUG_NO_ANSWER) {
+        label_text(s_pnl_plug_btn_lbl, T(pl == UI_PLUG_ON ? STR_P_PLUG_TURN_OFF
+                                         : pl == UI_PLUG_OFF ? STR_P_PLUG_TURN_ON : STR_P_PLUG_RETRY));
+        lv_obj_remove_flag(s_pnl_plug_btn, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_pnl_plug_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+    // Without a button the label is centred; with one it sits to its left.
+    if (lv_obj_has_flag(s_pnl_plug_btn, LV_OBJ_FLAG_HIDDEN))
+        lv_obj_align(s_pnl_plug_lbl, LV_ALIGN_CENTER, 0, 76);
+    else
+        lv_obj_align(s_pnl_plug_lbl, LV_ALIGN_RIGHT_MID, -SCR_W / 2 + 10, 76);
+
+    label_text(s_pnl_clean_lbl, T(s_pinfo.fan_cleaning ? STR_P_CLEANING : STR_P_CLEAN_FAN));
+    text_color(s_pnl_clean_lbl, col(s_pinfo.fan_cleaning ? 0x94a3b8 : 0xe2e8f0));
 }
 
 void ui_set_panel_callbacks(const ui_panel_cb_t *cb)
@@ -1455,9 +1532,11 @@ void ui_set_panel_info(const ui_panel_info_t *info)
     snprintf(s_pssid, sizeof(s_pssid), "%s", info->ssid ? info->ssid : "");
     snprintf(s_pip, sizeof(s_pip), "%s", info->ip ? info->ip : "");
     snprintf(s_pmsg, sizeof(s_pmsg), "%s", info->sensor_msg ? info->sensor_msg : "");
+    snprintf(s_pfan, sizeof(s_pfan), "%s", info->fan_clean ? info->fan_clean : "");
     s_pinfo.ssid = s_pssid;
     s_pinfo.ip = s_pip;
     s_pinfo.sensor_msg = s_pmsg;
+    s_pinfo.fan_clean = s_pfan;
     panel_refresh();
 }
 
@@ -1471,6 +1550,8 @@ void ui_set_panel_info(const ui_panel_info_t *info)
 static lv_obj_t *s_ck_time, *s_ck_date, *s_ck_temp, *s_ck_hum;
 static lv_obj_t *s_ck_name[3], *s_ck_val[3];
 static lv_obj_t *s_ck_bat;      // fork.9.1: small battery level, on battery only
+static lv_obj_t *s_ck_sleep;    // fork.10: "Sleeping: tap to wake"
+static bool s_sleep_prev_clock; // fork.10: clock mode was on before sleeping
 static char s_ck_time_str[8] = "--:--";
 static char s_ck_date_str[48];
 static lv_point_t s_ck_press;
@@ -1527,8 +1608,14 @@ static void on_ck_released(lv_event_t *e)
     lv_indev_get_point(in, &p);
     if (panel_drag_release(&p) || s_ck_press_ignored) return;
     const int dx = p.x - s_ck_press.x, dy = p.y - s_ck_press.y;
-    if (dx > -TAP_MAX_MOVE && dx < TAP_MAX_MOVE && dy > -TAP_MAX_MOVE && dy < TAP_MAX_MOVE)
-        ui_clock_show(false);
+    if (dx > -TAP_MAX_MOVE && dx < TAP_MAX_MOVE && dy > -TAP_MAX_MOVE && dy < TAP_MAX_MOVE) {
+        if (s_sleep_on) { // fork.10: a tap wakes the device
+            ui_sleep_show(false);
+            if (s_pcb.wake) s_pcb.wake();
+        } else {
+            ui_clock_show(false);
+        }
+    }
 }
 
 static void clock_build(void)
@@ -1578,7 +1665,50 @@ static void clock_build(void)
     // so it is clear why the screen will switch off after a few minutes.
     s_ck_bat = make_label(s_clock_view, &ui_font_14, 0x94a3b8);
     lv_obj_align(s_ck_bat, LV_ALIGN_CENTER, 0, 176);
+    // fork.10: sleep view hint, where temperature and humidity go
+    s_ck_sleep = make_label(s_clock_view, &ui_font_22, 0x64748b);
+    label_text(s_ck_sleep, T(STR_SLEEP_HINT));
+    lv_obj_align(s_ck_sleep, LV_ALIGN_CENTER, 0, 62);
+    lv_obj_add_flag(s_ck_sleep, LV_OBJ_FLAG_HIDDEN);
 }
+
+// fork.10: sleep shows the clock view without the readings (nothing is
+// measured while asleep).
+static void sleep_widgets(bool sleeping)
+{
+    lv_obj_t *readings[] = {s_ck_temp, s_ck_hum, s_ck_name[0], s_ck_name[1], s_ck_name[2],
+                            s_ck_val[0], s_ck_val[1], s_ck_val[2]};
+    for (size_t i = 0; i < sizeof(readings) / sizeof(readings[0]); i++) {
+        // value_unit_create() puts number + unit in a row: hide the row
+        lv_obj_t *o = readings[i];
+        if (o && i >= 5) o = lv_obj_get_parent(o);
+        if (!o) continue;
+        if (sleeping) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (sleeping) lv_obj_remove_flag(s_ck_sleep, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_ck_sleep, LV_OBJ_FLAG_HIDDEN);
+}
+
+void ui_sleep_show(bool on)
+{
+    if (!s_clock_view || on == s_sleep_on) return;
+    if (on) s_sleep_prev_clock = s_clock_on;
+    s_sleep_on = on;
+    sleep_widgets(on);
+    if (s_panel_shown) panel_close(false);
+    // Same view and brightness as clock mode: enter it if needed, and on
+    // waking go back to whatever was showing before.
+    const bool want_clock = on || s_sleep_prev_clock;
+    if (want_clock != s_clock_on) {
+        ui_clock_show(want_clock);
+    } else {
+        clock_refresh();
+        ui_wake();
+    }
+}
+
+bool ui_sleep_is_on(void) { return s_sleep_on; }
 
 void ui_clock_show(bool on)
 {
@@ -1823,7 +1953,6 @@ void ui_init(air_history_t *hist, const ui_config_t *cfg,
         case PAGE_PM:      build_pm(tile);      break;
         case PAGE_GAS:     build_gas(tile);     break;
         case PAGE_CLIMATE: build_climate(tile); break;
-        case PAGE_NOISE:   build_noise(tile);   break;
         default: break;
         }
         s_page_col[p] = s_cols;
@@ -1870,7 +1999,6 @@ void ui_update(const air_sample_t *s)
     if (s_idle_panel) {
         const air_level_t glob = air_overall(s);
         label_text(s_idle_level, i18n_level(glob));
-        if (s_idle_noise_name) label_text(s_idle_noise_name, i18n_metric(AIR_NOISE));
         text_color(s_idle_level, col(air_level_color(glob)));
         for (int m = 0; m < AIR_METRIC_COUNT; m++) {
             if (!s_idle_val[m]) continue;
@@ -1927,17 +2055,6 @@ void ui_update(const air_sample_t *s)
             label_text(s_co2_level, i18n_level(lvl));
             text_color(s_co2_level, col(air_level_color(lvl)));
             if (charts) chart_refresh(s_co2_chart, s_co2_ser, AIR_CO2);
-            break;
-        }
-        case PAGE_NOISE: {
-            if (gauge_update(&s_g_noise, AIR_NOISE, s->v[AIR_NOISE])) {
-                lv_obj_align(s_g_noise.value, LV_ALIGN_CENTER, 0, -44);
-                lv_obj_align_to(s_g_noise.unit, s_g_noise.value, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
-            }
-            const air_level_t lvl = air_level(AIR_NOISE, s->v[AIR_NOISE]);
-            label_text(s_noise_level, i18n_level(lvl));
-            text_color(s_noise_level, col(air_level_color(lvl)));
-            if (charts) chart_refresh(s_noise_chart, s_noise_ser, AIR_NOISE);
             break;
         }
         case PAGE_PM: {
@@ -2177,6 +2294,10 @@ void ui_tick_1s(void)
                ? s_cfg.screen_timeout_s : UI_BATTERY_TIMEOUT_S)
         : s_cfg.screen_timeout_s;
     const uint8_t dim_to = s_on_battery ? 0 : s_cfg.night_brightness;
+
+    // fork.10: an open panel closes itself after UI_PANEL_AUTOCLOSE_S
+    // without a touch (any touch on it restarts the count).
+    if (s_panel_open && inactivo_ms >= UI_PANEL_AUTOCLOSE_S * 1000u) panel_close(true);
 
     if (s_dimmed && inactivo_ms < 1500) {
         ui_wake(); // there was a touch: turn on and go back to the previous page

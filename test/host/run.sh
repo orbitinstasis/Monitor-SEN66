@@ -65,7 +65,7 @@ echo "== panel JavaScript"
 echo "== Tapo plug: real tapo.c + tapo_klap.c against fake_tapo_plug.py (independent Python KLAP)"
 gcc -std=gnu11 -include "$HERE/stubs/compat.h" -w -fsanitize=address,undefined -I"$HERE/stubs" -I"$M" \
     "$HERE/harness_tapo.c" "$M/tapo.c" "$M/tapo_klap.c" "$HERE/http_client_sock.c" "$HERE/mbedtls_shim.c" \
-    "$HERE/stubs/cjson_stub.c" /usr/lib/x86_64-linux-gnu/libcrypto.so.3 -o "$OUT/ht"
+    "$HERE/stubs/cjson_stub.c" /usr/lib/x86_64-linux-gnu/libcrypto.so.3 -lpthread -o "$OUT/ht"
 python3 "$HERE/fake_tapo_plug.py" 18765 'Ben@Example.com' 'pa"ss w0rd' > "$OUT/plug1.log" 2>&1 & P1=$!
 python3 "$HERE/fake_tapo_plug.py" 18766 'x@y.z' 'p' --mode tpap > "$OUT/plug2.log" 2>&1 & P2=$!
 python3 "$HERE/fake_tapo_plug.py" 18767 '' '' > "$OUT/plug3.log" 2>&1 & P3=$!
@@ -80,6 +80,9 @@ echo "on/off/status round trip x10 OK"
 # session kept that is 1 handshake per round (it used to be 4).
 H=$(grep -c '^handshake' "$OUT/plug1.log"); [ "$H" -eq 10 ] || { echo "expected 10 handshakes, got $H"; exit 1; }
 echo "one handshake per 4-call round (session reused) OK"
+# fork.10: two threads calling tapo_run() at once (web + panel check)
+"$OUT/ht" 127.0.0.1:18765 'Ben@Example.com' 'pa"ss w0rd' concurrent > "$OUT/tc.log" 2>&1 || { cat "$OUT/tc.log"; exit 1; }
+tail -1 "$OUT/tc.log"
 "$OUT/ht" 127.0.0.1:18765 'ben@example.com' 'pa"ss w0rd' "wrong TP-Link" 2>/dev/null | tail -1
 "$OUT/ht" 127.0.0.1:18766 'x@y.z' 'p' "refused the handshake" 2>/dev/null | tail -1
 "$OUT/ht" 127.0.0.1:18799 'x@y.z' 'p' "cannot reach" 2>/dev/null | tail -1
@@ -89,6 +92,21 @@ echo "one handshake per 4-call round (session reused) OK"
 "$OUT/ht" 127.0.0.1:18768 'a@b.c' 'pw' ok > "$OUT/t4.log" 2>&1 || { cat "$OUT/t4.log"; exit 1; }
 grep -q "dropped session" "$OUT/plug4.log" || { echo "expire test did not drop a session"; exit 1; }
 echo "dropped session (403) recovered by retry OK"
+
+echo "== Bambu cloud (fork.10): real bambu.c + bambu_proto.c against fake_bambu.py, MQTT recorder"
+gcc -std=gnu11 -include "$HERE/stubs/compat.h" -Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -DBAMBU_HOST_TEST -I"$HERE/stubs" -I"$M" \
+    "$HERE/harness_bambu.c" "$M/bambu.c" "$M/bambu_proto.c" "$M/settings.c" "$M/alarm.c" "$M/air.c" \
+    "$HERE/http_client_sock.c" "$HERE/stubs/cjson_stub.c" -lpthread -lm -o "$OUT/hb"
+python3 "$HERE/fake_bambu.py" 18780 "$OUT/bambu.log" & PB=$!
+trap 'kill $P1 $P2 $P3 $P4 $PB 2>/dev/null; rm -rf "$OUT"' EXIT
+sleep 1
+"$OUT/hb" 18780 > "$OUT/hb.log" 2>&1 || { tail -30 "$OUT/hb.log"; exit 1; }
+grep -E 'OK$' "$OUT/hb.log"
+if grep -E '^(LEAK|BADAUTH|BADJSON)' "$OUT/bambu.log"; then echo "fake Bambu server saw a bad request"; exit 1; fi
+grep -q 'ua=MonitorSEN66/' "$OUT/bambu.log" || { echo "no User-Agent"; exit 1; }
+echo "fake Bambu server: password only in password sign-ins, every token call authorised"
+"$OUT/hb" --fuzz 3000
 
 echo "== settings POST fuzz under AddressSanitizer/UBSan"
 gcc -std=gnu11 -include "$HERE/stubs/compat.h" -w -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all \

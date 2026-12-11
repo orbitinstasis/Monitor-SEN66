@@ -12,7 +12,8 @@ typedef struct { esp_http_client_event_id_t event_id; esp_http_client_handle_t c
                  void *user_data; char *header_key; char *header_value; } esp_http_client_event_t;
 typedef esp_err_t (*http_event_handle_cb)(esp_http_client_event_t *evt);
 typedef struct { const char *url; esp_http_client_method_t method; int timeout_ms; http_event_handle_cb event_handler;
-                 void *user_data; bool disable_auto_redirect; } esp_http_client_config_t;
+                 void *user_data; bool disable_auto_redirect; esp_err_t (*crt_bundle_attach)(void *conf);
+                 int buffer_size; int buffer_size_tx; } esp_http_client_config_t;
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *cfg);
 esp_err_t esp_http_client_set_header(esp_http_client_handle_t c, const char *k, const char *v);
 esp_err_t esp_http_client_open(esp_http_client_handle_t c, int write_len);

@@ -31,17 +31,17 @@
 #include "air.h"
 #include "alarm.h"
 #include "display.h"
-#include "fork_features.h"
 #include "ha_mqtt.h"
 #include "history.h"
 #include "net.h"
 #include "pmu_axp2101.h"
-#include "mic.h"
 #include "sound.h"
 #include "i18n.h"
 #include "rtc_pcf85063.h"
 #include "sen66.h"
 #include "settings.h"
+#include "tapo.h"
+#include "bambu.h"
 #include "ui.h"
 #include "version.h"
 #include "webcfg.h"
@@ -305,6 +305,7 @@ static void alarm_check(const air_sample_t *s)
 
     for (int i = 0; i < AIR_METRIC_COUNT; i++) {
         const air_metric_t m = (air_metric_t)i;
+        if (!air_metric_in_use(m)) continue; // fork.10: no sound meter
         float v = s->v[m];
         // The VOC and NOx indices read 0 while Sensirion's algorithm warms up
         // (power-on, fan clean). Treat that as "no reading", not as clean air,
@@ -481,10 +482,128 @@ static void panel_large_text_changed(bool large)
     panel_restart();
 }
 
+// ------------------------------------------------------- fork.10: panel
+// Fan plug from the swipe-down panel. tapo_run() blocks for up to ~12 s, so
+// it never runs in the LVGL task (the UI would freeze) nor in the web server.
+// A small task is created on demand, runs the latest request (later ones
+// replace an unstarted one) and deletes itself when nothing is left, so its
+// 6 KB stack only exists while the plug is being talked to. tapo_run() has
+// its own mutex, so a web press at the same time just waits its turn.
+// The manual button always wins over the printer automation (Bambu phase
+// 1b) until the next print event; there is no automation yet.
+static portMUX_TYPE s_plug_mux = portMUX_INITIALIZER_UNLOCKED;
+static int s_plug_req = -1;             // tapo_action_t, -1 = none (under s_plug_mux)
+static volatile bool s_plug_running;    // the worker exists
+
+static void plug_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        portENTER_CRITICAL(&s_plug_mux);
+        const int a = s_plug_req;
+        s_plug_req = -1;
+        if (a < 0) s_plug_running = false;
+        portEXIT_CRITICAL(&s_plug_mux);
+        if (a < 0) break;
+        tapo_result_t r;
+        tapo_run((tapo_action_t)a, &r);
+        ESP_LOGI(TAG, "panel: fan plug %s: %s", a == TAPO_ON ? "on" : a == TAPO_OFF ? "off" : "check", r.msg);
+    }
+    vTaskDelete(NULL);
+}
+
+static void plug_request(tapo_action_t a)
+{
+    if (!settings_get()->tapo_host[0]) return;
+    bool start = false;
+    portENTER_CRITICAL(&s_plug_mux);
+    s_plug_req = (int)a;
+    if (!s_plug_running) s_plug_running = start = true;
+    portEXIT_CRITICAL(&s_plug_mux);
+    if (start && xTaskCreate(plug_task, "plug", 6144, NULL, 4, NULL) != pdPASS) {
+        portENTER_CRITICAL(&s_plug_mux);
+        s_plug_running = false;
+        s_plug_req = -1;
+        portEXIT_CRITICAL(&s_plug_mux);
+        ESP_LOGW(TAG, "panel: no memory for the fan plug task");
+    }
+}
+
+static ui_plug_t plug_ui_state(void)
+{
+    if (!settings_get()->tapo_host[0]) return UI_PLUG_NONE;
+    if (s_plug_running || tapo_busy()) return UI_PLUG_CHECKING;
+    switch (tapo_last()) {
+    case TAPO_KNOWN_ON:  return UI_PLUG_ON;
+    case TAPO_KNOWN_OFF: return UI_PLUG_OFF;
+    default:             return UI_PLUG_NO_ANSWER; // failed, or never asked
+    }
+}
+
+static void panel_opened(void)
+{
+    // Opening the panel silences a ringing alarm (owner, 10-12-2026), the
+    // same as any other touch, but at once rather than on the next tick.
+    if (sound_ringing()) {
+        ESP_LOGI(TAG, "alarm silenced by opening the panel (quiet for %u min)",
+                 settings_get()->alarm_quiet_min);
+        sound_silence(settings_get()->alarm_quiet_min);
+    }
+    plug_request(TAPO_STATUS);
+}
+
+static void panel_plug_check(void) { plug_request(TAPO_STATUS); }
+static void panel_plug_set(bool on) { plug_request(on ? TAPO_ON : TAPO_OFF); }
+
+// ------------------------------------------------------- fork.10: sleep
+// Sleep (web page or panel): the screen shows only the clock and the date;
+// the SEN66 stops measuring (its fan stops), WiFi, the web server, MQTT and
+// the printer connection are off, no alarms. Only a touch wakes it. All of
+// it runs in sensor_task: it owns the sensor, and stopping WiFi or the web
+// server from the LVGL task or from inside a web request is not safe.
+static volatile int s_sleep_req;   // 1 = go to sleep, -1 = wake (sensor_task clears it)
+static volatile bool s_asleep;     // set while asleep (from entering until awake)
+
+static void panel_sleep(void) { s_sleep_req = 1; }   // the sleep view already shows
+static void panel_wake(void) { s_sleep_req = -1; }   // the sleep view already hid
+
+static bool web_sleep(void)
+{
+    if (s_asleep) return false;
+    s_sleep_req = 1;
+    return true;
+}
+
+static bool panel_fan_clean_request(void); // below, next to fanclean_request
+static void panel_fan_clean(void) { panel_fan_clean_request(); }
+
+// ---------------------------------------------- fork.10: memory report
+// Free internal heap before/after each subsystem at boot, so the cost of each
+// one is visible in the serial log (owner, before adding the Bambu TLS
+// connection; fork.9.1 had 94 KB free at the end of boot).
+static size_t s_mem_prev;
+
+static void mem_step(const char *what)
+{
+    const size_t now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    const size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    if (s_mem_prev) {
+        ESP_LOGI(TAG, "memory: %-22s %+5d KB  -> %3u KB internal free (largest block %u KB), PSRAM %u KB",
+                 what, (int)(((long)now - (long)s_mem_prev) / 1024), (unsigned)(now / 1024),
+                 (unsigned)(big / 1024),
+                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    } else {
+        ESP_LOGI(TAG, "memory: %-22s         %3u KB internal free (largest block %u KB), PSRAM %u KB",
+                 what, (unsigned)(now / 1024), (unsigned)(big / 1024),
+                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    }
+    s_mem_prev = now;
+}
+
 static bool recal_request(uint16_t ppm)
 {
     if (ppm < 400 || ppm > 2000) return false;
-    if (!s_sensor_ok || s_recal_ppm != 0 || s_fanclean_req) return false;
+    if (!s_sensor_ok || s_recal_ppm != 0 || s_fanclean_req || s_asleep) return false;
     recal_set_msg("recalibrating...");
     s_recal_ppm = ppm;
     return true;
@@ -591,9 +710,17 @@ static esp_err_t fan_clean_run(void)
 
 static bool fanclean_request(void)
 {
-    if (!s_sensor_ok || s_recal_ppm != 0 || s_fanclean_req) return false;
+    if (!s_sensor_ok || s_recal_ppm != 0 || s_fanclean_req || s_asleep) return false;
     s_fanclean_req = true;
     return true;
+}
+
+// fork.10: the panel's Clean fan button takes the web button's path
+static bool panel_fan_clean_request(void)
+{
+    const bool ok = fanclean_request();
+    ESP_LOGI(TAG, "panel: fan clean %s", ok ? "requested" : "not possible now (busy or no sensor)");
+    return ok;
 }
 
 // Resets the bus and the sensor. An I2C hiccup used to leave the device silent
@@ -609,6 +736,58 @@ static void sensor_recover(void)
     if (sen66_start() != ESP_OK) { sen66_deinit(); return; }
     s_sensor_ok = true;
     ESP_LOGI(TAG, "sensor recovered");
+}
+
+static void get_sample_for_web(air_sample_t *out); // UI section below
+
+// fork.10: only from sensor_task (see s_sleep_req)
+static void sleep_enter(void)
+{
+    ESP_LOGW(TAG, "sleep: entering (sensor, WiFi, web server, MQTT and printer off)");
+    s_asleep = true; // from here the readings and alarms stop
+    if (lvgl_port_lock(1000)) {
+        ui_sleep_show(true); // no-op when the panel's button already showed it
+        lvgl_port_unlock();
+    }
+    if (sound_ringing()) sound_ring_stop();
+    // When the web page asked, let its reply go out before the server stops.
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    if (s_sensor_ok) {
+        voc_state_save(); // the VOC learning survives the stop
+        const esp_err_t e = sen66_stop();
+        if (e != ESP_OK) ESP_LOGW(TAG, "sleep: the sensor did not stop (%s)", esp_err_to_name(e));
+    }
+    ha_mqtt_stop();
+    bambu_set_paused(true);
+    webcfg_stop();
+    net_stop();
+    mem_step("asleep");
+}
+
+static void sleep_leave(void)
+{
+    ESP_LOGW(TAG, "sleep: waking up");
+    net_resume();
+    if (webcfg_start(get_sample_for_web) != ESP_OK) ESP_LOGE(TAG, "sleep: web server did not restart");
+    ha_mqtt_start();
+    bambu_set_paused(false);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    air_sample_clear(&s_sample); // no stale values on the screen
+    s_alarm_reason[0] = '\0';
+    xSemaphoreGive(s_lock);
+    s_had_reading = false;       // shows "warming up" until the first reading
+    s_last_read_us = 0;
+    if (s_sensor_ok) {
+        // The VOC and NOx indices read 0 for ~45 s after a start (treated as
+        // no reading by alarm_check), and CO2 needs a few seconds.
+        voc_state_restore();
+        if (sen66_start() != ESP_OK) {
+            ESP_LOGE(TAG, "sleep: the sensor did not restart");
+            s_sensor_ok = false; // the dead-sensor detection takes over
+        }
+    }
+    s_asleep = false;
+    mem_step("awake");
 }
 
 static void sensor_task(void *arg)
@@ -663,6 +842,30 @@ static void sensor_task(void *arg)
             settings_save();
         }
 
+        // fork.10: sleep and wake
+        if (s_sleep_req > 0) {
+            s_sleep_req = 0;
+            if (!s_asleep) sleep_enter();
+        } else if (s_sleep_req < 0) {
+            s_sleep_req = 0;
+            if (s_asleep) {
+                sleep_leave();
+                alive_since_us = esp_timer_get_time(); // fresh start for the dead-sensor check
+            }
+        }
+        if (s_asleep) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
+
+        // fork.10: one memory line 30 s after boot, once WiFi, the web
+        // server and (if on) the printer connection have settled.
+        static bool mem_logged;
+        if (!mem_logged && now > 30 * 1000000LL) {
+            mem_logged = true;
+            mem_step("30 s after boot");
+        }
+
         if (s_fanclean_req) {
             ESP_LOGI(TAG, "manual fan clean");
             const esp_err_t e = fan_clean_run();
@@ -691,17 +894,6 @@ static void sensor_task(void *arg)
             air_sample_t fresh;
             air_sample_clear(&fresh);
             const esp_err_t err = sen66_read(&fresh);
-
-            // Noise does not come from the SEN66: the board's microphones
-            // measure it, in their own task. It is slipped into the same
-            // sample so it inherits history, charts and publishing with no
-            // special case.
-            if (mic_available()) {
-                const float dbfs = mic_level_dbfs();
-                if (!isnan(dbfs)) {
-                    fresh.v[AIR_NOISE] = dbfs + settings_get()->noise_offset_db;
-                }
-            }
 
             if (err == ESP_OK) {
                 s_last_read_us = esp_timer_get_time();
@@ -821,12 +1013,14 @@ static void ui_timer_cb(lv_timer_t *t)
 
     ui_update(&snap);
     int bat_pct = -1;
+    uint16_t bat_mv = 0;
     bool charging = false, usb = false;
     pmu_status_t b;
     if (pmu_available() && pmu_read(&b) == ESP_OK) {
         usb = b.vbus;
         if (b.present) {
             bat_pct = b.percent;
+            bat_mv = b.millivolts;
             charging = b.charging;
         }
     }
@@ -834,6 +1028,16 @@ static void ui_timer_cb(lv_timer_t *t)
     ui_set_status(time_str, net_state() == NET_CONNECTED, ha_mqtt_connected(),
                   settings_get()->mqtt_uri[0] != '\0', msg, bat_pct, charging, usb);
     ui_set_on_battery(s_on_battery);
+
+    // fork.10: date of the last fan clean (dd/mm/yyyy, local time)
+    char fan_date[16] = "";
+    const uint32_t lfc = settings_get()->last_fan_clean;
+    if (lfc > 1700000000) {
+        const time_t t = (time_t)lfc;
+        struct tm ft;
+        localtime_r(&t, &ft);
+        strftime(fan_date, sizeof(fan_date), "%d/%m/%Y", &ft);
+    }
 
     // fork.8: what the swipe-down panel shows (cheap while it is closed)
     const ui_panel_info_t pi = {
@@ -846,6 +1050,12 @@ static void ui_timer_cb(lv_timer_t *t)
         .sensor_msg = msg,
         .bat_pct = bat_pct, .charging = charging, .usb = usb,
         .snooze_left_s = sound_snooze_left_s(),
+        // fork.10
+        .bat_mv = bat_mv,
+        .uptime_s = (uint32_t)(esp_timer_get_time() / 1000000),
+        .fan_clean = fan_date,
+        .fan_cleaning = s_fanclean_req,
+        .plug = plug_ui_state(),
     };
     ui_set_panel_info(&pi);
 
@@ -888,10 +1098,9 @@ void app_main(void)
 
     // fork.4: dynamic frequency scaling, 80-240 MHz, no light sleep (as
     // PrintSphere does on this board). Drivers hold the clock up while they
-    // work (SPI flushes, WiFi, I2S), so this only saves power when idle. Note:
-    // the I2S channels stay enabled while the microphones / speaker clocks are
-    // on, which keeps the clock at maximum; the saving grows once the
-    // microphone path is switched off. Needs CONFIG_PM_ENABLE.
+    // work (SPI flushes, WiFi, I2S), so this only saves power when idle. The
+    // speaker's I2S channel only runs while a sound plays (the microphones
+    // were removed in fork.10). Needs CONFIG_PM_ENABLE.
 #if CONFIG_PM_ENABLE
     {
         const esp_pm_config_t pm = {
@@ -904,8 +1113,13 @@ void app_main(void)
     }
 #endif
 
+    mem_step("start");
     ESP_ERROR_CHECK(settings_load());
     const settings_t *cfg = settings_get();
+    // fork.10: every cJSON allocation goes to PSRAM (a Bambu status report
+    // parses into thousands of small nodes). Before anything uses cJSON.
+    bambu_json_hooks();
+    tapo_init();
     i18n_set_lang(i18n_lang_from_code(cfg->lang));
     setenv("TZ", cfg->tz, 1);
     tzset();
@@ -919,7 +1133,9 @@ void app_main(void)
     ESP_ERROR_CHECK(s_hist ? ESP_OK : ESP_ERR_NO_MEM);
     air_history_init(s_hist, 60);
 
+    mem_step("settings, history");
     ESP_ERROR_CHECK(display_init());
+    mem_step("display");
 
     ESP_ERROR_CHECK(rtc_pcf85063_init(display_i2c_bus()));
     pmu_init(display_i2c_bus()); // no ESP_ERROR_CHECK: we can live without a PMU
@@ -931,14 +1147,10 @@ void app_main(void)
         sound_set_volume(c->alarm_volume);
         sound_ring_config(c->alarm_beep_on_ms, c->alarm_beep_off_ms,
                           c->alarm_beep_hz, c->alarm_ring_s);
-        // The microphones go AFTER: they use the receive channel created by
-        // sound_init(), on the same I2S port.
-#if FEATURE_MICROPHONE
-        mic_init(display_i2c_bus());
-#endif
     }
     clock_from_rtc();
     net_set_time_sync_cb(clock_to_rtc);
+    mem_step("RTC, PMU, sound");
 
     s_sensor_ok = (sen66_init(true) == ESP_OK);
     if (s_sensor_ok) {
@@ -949,18 +1161,15 @@ void app_main(void)
             s_sensor_ok = false;
         }
     }
+    mem_step("sensor");
 
-    // Without microphones the noise page (bit 5) is hidden; keep at least
-    // the summary page if that leaves nothing.
-    uint8_t pages_mask = cfg->pages_mask;
-#if !FEATURE_MICROPHONE
-    pages_mask &= (uint8_t)~(1u << 5);
+    // fork.10: bit 5 (the removed noise page) is reserved and ignored; keep
+    // at least the summary page if that leaves nothing.
+    uint8_t pages_mask = cfg->pages_mask & (uint8_t)((1u << UI_PAGE_COUNT) - 1);
     if (!pages_mask) pages_mask = 1;
-#endif
     const ui_config_t uicfg = {
         .page_dwell_s = cfg->page_dwell_s,
         .pages_mask = pages_mask,
-        .show_idle_noise = FEATURE_MICROPHONE,
         .show_units = cfg->show_units,
         .chart_span_min = cfg->chart_span_min,
         .brightness = cfg->brightness,
@@ -977,6 +1186,13 @@ void app_main(void)
         .restart = panel_restart,
         .clock_brightness_changed = panel_clock_brightness_changed,
         .large_text_changed = panel_large_text_changed,
+        // fork.10
+        .opened = panel_opened,
+        .plug_check = panel_plug_check,
+        .plug_set = panel_plug_set,
+        .fan_clean = panel_fan_clean,
+        .sleep = panel_sleep,
+        .wake = panel_wake,
     };
     lvgl_port_lock(0);
     ui_init(s_hist, &uicfg, display_set_brightness);
@@ -1013,17 +1229,24 @@ void app_main(void)
     else ui_goto_page(cfg->default_page); // ignored if that page is hidden
     lv_timer_create(ui_timer_cb, 1000, NULL);
     lvgl_port_unlock();
+    mem_step("screen pages, panel");
 
     ESP_ERROR_CHECK(net_init());
     ESP_ERROR_CHECK(net_start());
+    mem_step("WiFi (more once joined)");
     ESP_ERROR_CHECK(webcfg_start(get_sample_for_web));
+    mem_step("web server");
     webcfg_set_co2_recal(recal_request, recal_status);
     webcfg_set_fan(fan_request);
     webcfg_set_fan_clean(fanclean_request);
     webcfg_set_history(get_history_for_web);
     webcfg_set_diag(alarm_reason_get, gas_raw_get);
     webcfg_set_brightness_restore(web_brightness_restore); // fork.9.1
+    webcfg_set_sleep(web_sleep);                           // fork.10
     ha_mqtt_start();
+    mem_step("MQTT (Home Assistant)");
+    bambu_init(); // fork.10: does nothing until printer monitoring is on
+    mem_step("printer monitoring");
 
     if (pmu_available()) {
         pmu_status_t b;
@@ -1038,7 +1261,10 @@ void app_main(void)
         }
     }
 
-    xTaskCreatePinnedToCore(sensor_task, "sen66", 4096, NULL, 5, NULL, 1);
+    // fork.10: 4096 -> 6144: sleep and wake stop and start the web server
+    // and WiFi from this task.
+    xTaskCreatePinnedToCore(sensor_task, "sen66", 6144, NULL, 5, NULL, 1);
+    mem_step("sensor task");
 
     ESP_LOGI(TAG, "boot complete (free internal heap: %u KB, PSRAM: %u KB)",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),

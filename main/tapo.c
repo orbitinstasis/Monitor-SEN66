@@ -12,6 +12,8 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 static const char *TAG = "tapo";
 
@@ -189,9 +191,8 @@ done:
 // (HTTP 403)" on Fan on/off (10-12-2026): the plug answers 403 when it no
 // longer recognises the session, and a handshake per press makes that more
 // likely. As python-kasa does: reuse the session until its TIMEOUT, and on a
-// 403 redo the handshake once and retry that one request. Calls must come
-// from one task at a time (today only the web server task calls this); add a
-// lock before calling it from anywhere else (planned printer automation).
+// 403 redo the handshake once and retry that one request. The session is
+// shared state: fork.10 serialises every call with s_mutex (tapo_run).
 static struct {
     bool valid;
     klap_session_t s;
@@ -244,7 +245,35 @@ static cJSON *request_retry(const settings_t *c, const char *json, tapo_result_t
     return r;
 }
 
+// fork.10
+static SemaphoreHandle_t s_mutex;
+static volatile tapo_known_t s_known;
+static volatile bool s_busy;
+
+void tapo_init(void)
+{
+    if (!s_mutex) s_mutex = xSemaphoreCreateMutex();
+}
+
+tapo_known_t tapo_last(void) { return s_known; }
+bool tapo_busy(void) { return s_busy; }
+
+static void tapo_run_locked(tapo_action_t action, tapo_result_t *out);
+
 void tapo_run(tapo_action_t action, tapo_result_t *out)
+{
+    if (!s_mutex) tapo_init(); // safety net; app_main calls it at boot
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_busy = true;
+    tapo_run_locked(action, out);
+    if (!settings_get()->tapo_host[0]) s_known = TAPO_KNOWN_NONE;
+    else if (out->ok) s_known = out->on ? TAPO_KNOWN_ON : TAPO_KNOWN_OFF;
+    else s_known = TAPO_KNOWN_NO_ANSWER;
+    s_busy = false;
+    xSemaphoreGive(s_mutex);
+}
+
+static void tapo_run_locked(tapo_action_t action, tapo_result_t *out)
 {
     memset(out, 0, sizeof(*out));
     const settings_t *c = settings_get();

@@ -55,3 +55,10 @@ void webcfg_set_diag(webcfg_reason_fn reason, webcfg_gas_raw_fn gas_raw);
 // (normal, clock mode or dimmed) after a live preview from the panel, e.g.
 // the clock-mode brightness slider. Called from the server task.
 void webcfg_set_brightness_restore(void (*restore)(void));
+
+// fork.10: stops the server (sleep mode). webcfg_start() brings it back with
+// the same callbacks.
+void webcfg_stop(void);
+// fork.10: Sleep button. `request` returns false if it cannot sleep now.
+// It only asks: sensor_task does the rest, after the reply has gone out.
+void webcfg_set_sleep(bool (*request)(void));

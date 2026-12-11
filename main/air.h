@@ -16,9 +16,16 @@ typedef enum {
     AIR_VOC,       // Sensirion index 1..500 (100 = typical air)
     AIR_NOX,       // Sensirion index 1..500 (1 = typical air)
     AIR_CO2,       // ppm
-    AIR_NOISE,     // approximate dB(A); NOT part of the air traffic light
+    // fork.10: the sound meter was removed, but AIR_NOISE STAYS in the enum:
+    // settings_t.alarm_rule[] and the history are sized by AIR_METRIC_COUNT,
+    // and removing it would shift every saved setting after the rule table.
+    // Nothing measures it any more; use air_metric_in_use() to skip it.
+    AIR_NOISE,
     AIR_METRIC_COUNT,
 } air_metric_t;
+
+// fork.10: false for metrics kept only for the settings layout (AIR_NOISE).
+static inline bool air_metric_in_use(air_metric_t m) { return m != AIR_NOISE; }
 
 // Five levels ordered best to worst + unknown.
 typedef enum {

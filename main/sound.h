@@ -51,7 +51,3 @@ uint32_t sound_snooze_left_s(void);
 void sound_silence(uint32_t quiet_min);
 uint32_t sound_quiet_left_s(void);
 
-// RECEIVE channel of the same I2S port. The microphones share clocks with the
-// speaker, so their channel is created here and consumed by mic.c. NULL if
-// sound_init() never got to create it.
-i2s_chan_handle_t sound_i2s_rx(void);

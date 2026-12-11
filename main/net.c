@@ -30,6 +30,7 @@ static void (*s_time_cb)(void);
 static esp_netif_t *s_sta_netif;
 static esp_netif_t *s_ap_netif;
 static esp_timer_handle_t s_retry_timer;
+static volatile bool s_stopped; // fork.10: sleep mode
 
 static void start_portal(void);
 
@@ -59,11 +60,17 @@ static void start_sntp(void)
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg; (void)data;
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START && s_stopped) {
+        return;
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         s_state = NET_CONNECTING;
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_ip[0] = '\0';
+        if (s_stopped) { // fork.10: sleep mode switched the radio off on purpose
+            s_state = NET_IDLE;
+            return;
+        }
         s_state = s_portal_up ? NET_PORTAL : NET_CONNECTING;
         if (++s_fails == FAILS_BEFORE_PORTAL && !s_portal_up) {
             ESP_LOGW(TAG, "%d failures in a row: opening the configuration portal", s_fails);
@@ -198,3 +205,25 @@ void net_set_power_save(bool enabled)
 }
 
 void net_set_time_sync_cb(void (*cb)(void)) { s_time_cb = cb; }
+
+void net_stop(void)
+{
+    s_stopped = true;
+    esp_timer_stop(s_retry_timer);
+    const esp_err_t err = esp_wifi_stop();
+    if (err != ESP_OK) ESP_LOGW(TAG, "esp_wifi_stop: %s", esp_err_to_name(err));
+    s_portal_up = false; // net_resume() reopens it if there is still no network
+    s_ip[0] = '\0';
+    s_state = NET_IDLE;
+    s_fails = 0;
+    ESP_LOGI(TAG, "WiFi off (sleep)");
+}
+
+void net_resume(void)
+{
+    if (!s_stopped) return;
+    s_stopped = false;
+    s_fails = 0;
+    const esp_err_t err = net_start();
+    if (err != ESP_OK) ESP_LOGW(TAG, "WiFi did not restart: %s", esp_err_to_name(err));
+}
