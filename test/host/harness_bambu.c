@@ -22,6 +22,11 @@
 void bambu_test_base(const char *api, const char *site, const char *broker);
 void bambu_test_tick(void);
 void bambu_test_forget_list(void);
+#include "tapo.h"
+tapo_known_t tapo_last(void) { return TAPO_KNOWN_OFF; }
+bool tapo_busy(void) { return false; }
+static int FAN_ON = -1, FAN_CALLS;
+static void fan_cb(bool on) { FAN_ON = on; FAN_CALLS++; }
 
 // ---- clock, network, certificate bundle
 static int64_t NOW = 1000000;
@@ -217,10 +222,25 @@ int main(int argc, char **argv)
     deliver(FULL, 3);  // in three pieces
     state(); printf("state: %.300s...\n", OUT);
     assert(strstr(OUT, "\"percent\":47") && strstr(OUT, "\"nozzles\":[258,38]") && strstr(OUT, "\"report_age_s\":0"));
-    // reports keep coming: no extra pushall; silence for 3 min: one pushall
-    ticks(100); deliver("{\"print\":{\"mc_percent\":50}}", 1); ticks(170); assert(NPUB == 1);
-    ticks(15); assert(NPUB == 2); ticks(60); assert(NPUB == 2); ticks(125); assert(NPUB == 3);
-    assert(strstr(state(), "\"percent\":50"));
+    // fork.10.2: status requests 30 s, 1 min, 3 min, 5 min apart, then every
+    // 5 min; replies (within 20 s) do not reset that, reports the printer
+    // sends by itself do
+    const char *R = "{\"print\":{\"mc_percent\":50}}";
+    ticks(29); assert(NPUB == 1); ticks(2); assert(NPUB == 2); deliver(R, 1);
+    ticks(58); assert(NPUB == 2); ticks(2); assert(NPUB == 3); deliver(R, 1);
+    ticks(178); assert(NPUB == 3); ticks(2); assert(NPUB == 4); deliver(R, 1);
+    ticks(298); assert(NPUB == 4); ticks(2); assert(NPUB == 5); deliver(R, 1);
+    ticks(298); assert(NPUB == 5); ticks(2); assert(NPUB == 6); deliver(R, 1);
+    ticks(30); deliver(R, 1); // the printer talking by itself: back to 30 s
+    ticks(29); assert(NPUB == 6); ticks(2); assert(NPUB == 7); deliver(R, 1);
+    assert(strstr(state(), "\"percent\":50") && strstr(OUT, "\"offline\":false"));
+    // no reply within 20 s: offline (the old rule took 5 min)
+    ticks(60); assert(NPUB == 8); ticks(18); assert(strstr(state(), "\"offline\":false"));
+    ticks(3); assert(strstr(state(), "\"offline\":true"));
+    deliver(R, 1); assert(strstr(state(), "\"offline\":false"));
+    // the web Refresh button: a request now, schedule unchanged
+    bambu_web_refresh(OUT, sizeof OUT); assert(strstr(OUT, "\"ok\":true")); ticks(1); assert(NPUB == 9);
+    puts("status request schedule, offline after 20 s, refresh OK");
     // lost: retry after 5 s, then 10 s; a reconnect resets the back-off
     fire(MQTT_EVENT_DISCONNECTED, NULL); assert(strstr(state(), "\"conn\":\"waiting\""));
     ticks(4); assert(RECONNECTS == 0); ticks(2); assert(RECONNECTS == 1);
@@ -281,6 +301,43 @@ int main(int argc, char **argv)
     bambu_web_select("01P00A3B2C1D", OUT, sizeof OUT); bambu_test_forget_list();
     state(); assert(!strcmp(c->bambu_serial, "01P00A3B2C1D")); // a choice is kept
     puts("printer list after restart, first printer picked OK");
+
+    // ---- fork.10.2: fan follows the printer (delay 2 min here)
+    { ticks(2); fire(MQTT_EVENT_CONNECTED, NULL);
+      bambu_set_fan_cb(fan_cb); c->fan_follows_printer = true; c->fan_off_delay_min = 2;
+      #define ST(s) deliver("{\"print\":{\"gcode_state\":\"" s "\"}}", 1)
+      ST("IDLE"); ticks(1); ST("FAILED"); ticks(1); assert(FAN_CALLS == 0); // never started: nothing
+      ST("PREPARE"); ticks(1); assert(FAN_CALLS == 1 && FAN_ON == 1);
+      assert(strstr(state(), "on: print started"));
+      ST("RUNNING"); ticks(1); ST("FINISH"); ticks(1); assert(FAN_CALLS == 1);
+      assert(strstr(state(), "\"off_in_s\":12") && strstr(OUT, "print finished"));
+      for (int i = 0; i < 117; i++) { ticks(1); if (i % 20 == 0) ST("FINISH"); }
+      assert(FAN_CALLS == 1); ticks(3); assert(FAN_CALLS == 2 && FAN_ON == 0 && strstr(state(), "\"off_in_s\":-1"));
+      // a manual press wins until the next print event
+      ST("RUNNING"); ticks(1); assert(FAN_CALLS == 3 && FAN_ON == 1);
+      bambu_fan_manual(false); ST("FAILED"); ticks(1); // the end is a print event: countdown
+      for (int i = 0; i < 121; i++) { ticks(1); if (i % 20 == 0) ST("FAILED"); }
+      assert(FAN_CALLS == 4 && FAN_ON == 0);
+      ST("RUNNING"); ticks(1); assert(FAN_CALLS == 5); bambu_fan_manual(true); ticks(200); ST("RUNNING"); ticks(1);
+      assert(FAN_CALLS == 5); // manual during a print: no countdown, no automatic change
+      ST("FINISH"); ticks(1); for (int i = 0; i < 121; i++) { ticks(1); if (i % 20 == 0) ST("FINISH"); }
+      assert(FAN_CALLS == 6 && FAN_ON == 0);
+      // contact lost during a print, back in time still printing: cancelled
+      ST("RUNNING"); ticks(1); assert(FAN_CALLS == 7);
+      fire(MQTT_EVENT_DISCONNECTED, NULL); ticks(1); assert(strstr(state(), "contact with the printer lost"));
+      ticks(60); fire(MQTT_EVENT_CONNECTED, NULL); ST("RUNNING"); ticks(1);
+      for (int i = 0; i < 200; i++) { ticks(1); if (i % 20 == 0) ST("RUNNING"); }
+      assert(FAN_CALLS == 7 && strstr(state(), "still printing"));
+      // lost and not back: off when the countdown ends
+      fire(MQTT_EVENT_DISCONNECTED, NULL); ticks(119); assert(FAN_CALLS == 7); ticks(3); assert(FAN_CALLS == 8 && FAN_ON == 0);
+      // the printer stops answering status requests during a print: same
+      while (strstr(state(), "\"conn\":\"connected\"") == NULL) { ticks(1); fire(MQTT_EVENT_CONNECTED, NULL); }
+      ST("RUNNING"); ticks(1); assert(FAN_CALLS == 9 && FAN_ON == 1);
+      ticks(51); assert(strstr(state(), "\"offline\":true") && FAN_CALLS == 9);
+      ticks(125); assert(FAN_CALLS == 10 && FAN_ON == 0);
+      // switched off: nothing happens
+      c->fan_follows_printer = false; deliver(R, 1); ST("RUNNING"); ticks(1); ST("FINISH"); ticks(200); assert(FAN_CALLS == 10);
+      puts("fan follows the printer OK"); }
 
     // master switch off: closed, and nothing reconnects
     ticks(2); fire(MQTT_EVENT_CONNECTED, NULL);

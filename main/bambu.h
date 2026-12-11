@@ -28,6 +28,13 @@ void bambu_init(void);
 // Sleep mode: closes the connection (true) or reopens it (false).
 void bambu_set_paused(bool paused);
 
+// fork.10.2: fan automation. `cb` switches the plug (it must not block:
+// app_main queues it to the plug task). Called from the bambu task.
+void bambu_set_fan_cb(void (*cb)(bool on));
+// A manual plug press (web or panel): it wins over the automation until the
+// next print event (start or end), and cancels a running off-countdown.
+void bambu_fan_manual(bool on);
+
 // ---- for the web server (blocking: they talk to Bambu over HTTPS) ----
 // Each writes a JSON object for the page into `out` and returns its length.
 int bambu_web_state(char *out, size_t len);                      // GET /api/printer
@@ -37,3 +44,4 @@ int bambu_web_code(const char *code, char *out, size_t len);     // step 2
 int bambu_web_select(const char *serial, char *out, size_t len);
 int bambu_web_list(char *out, size_t len);                       // refresh the printer list
 int bambu_web_logout(char *out, size_t len);
+int bambu_web_refresh(char *out, size_t len);                    // fork.10.2: ask for status now

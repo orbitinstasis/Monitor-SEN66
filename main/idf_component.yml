@@ -1,7 +1,9 @@
 dependencies:
   idf: ">=5.3"
-  lvgl/lvgl: "^9.2"
-  espressif/esp_lvgl_port: "^2"
+  # fork.10.2: pinned. Adding mDNS let the component manager move LVGL to
+  # 9.6 (deprecation warnings); the screen is written and checked against 9.5.0.
+  lvgl/lvgl: "==9.5.0"
+  espressif/esp_lvgl_port: "==2.9.0"
   espressif/esp_lcd_co5300: "^2.1.0"
   waveshare/esp_lcd_touch_cst9217: "^2.0.0"
   # fork.10.1: http://airring.local

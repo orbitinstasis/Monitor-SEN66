@@ -1090,6 +1090,18 @@ b01e1d3 (v1.7.9, 18-11-2026):
 
 ## Handoff: next steps for whoever picks this up (updated 11-12-2026)
 
+**fork.10.2 (11-12-2026, not yet built):** socket fix (16 sockets, web
+server max 4), LVGL pinned 9.5.0 (mDNS had pulled 9.6), printer status
+request schedule 30 s/1/3/5 min + offline after 20 s unanswered + Refresh,
+nozzles L / R, "Fan follows the printer" with off-delay (web only). The
+fork.10.1 test: all passed; with printer monitoring ON, 65 KB internal free
+at 30 s (TLS session ~30 KB). **Next: fork.11 = screen only:** print page in
+three states, printer idle view while printing, jump to the print page at
+print start, printer/fan items in the panel. Later: chimes, setup screen +
+WPA2 AP + WiFi scan, Improv, web installer, HTTPS, TE sync, display buffer
+review, install guide paths. Owner is watching token cost: say what you will
+change before coding.
+
 **Where things stand (11-12-2026):** fork.10 was built, flashed and tested
 by the owner: all 17 tests passed (boot memory: 88 KB internal free after
 the sensor task, 90 KB at 30 s, with printer monitoring OFF at that boot;

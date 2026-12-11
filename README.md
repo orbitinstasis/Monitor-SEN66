@@ -866,6 +866,66 @@ at version **1.7.3** (`main/version.h`), taken as a source snapshot (ZIP, no
 git history) in December 2026. To see exactly what this fork changed, diff
 against upstream 1.7.3.
 
+### [1.7.3-fork.10.2] - 2026-12-11
+
+From the owner's fork.10.1 test. No screen changes. PC checks only; not
+compiled with ESP-IDF. **Before building:** delete `sdkconfig` and
+`managed_components/lvgl__lvgl` once (socket setting; LVGL back to 9.5.0).
+
+#### Fixed
+- **Out of network sockets** ("httpd_accept_conn: error in accept (23)",
+  "Failed to create socket", plug "cannot reach", Refresh list
+  "ESP_ERR_HTTP_CONNECT"). The web server's default 7 connections plus 3
+  internal took all 10 of the device's sockets; the Bambu, plug and MQTT
+  connections then had none. Now 16 sockets (`CONFIG_LWIP_MAX_SOCKETS`) and
+  the web server capped at 4 connections (PC + phone is fine; the least
+  recently used idle one is closed when full). The page polls state and
+  printer one after the other every 5 s instead of in parallel. Files:
+  `sdkconfig.defaults`, `main/webcfg.c`.
+- **LVGL pinned to 9.5.0** (and `esp_lvgl_port` 2.9.0): adding mDNS let the
+  component manager move LVGL to 9.6.0, which caused the deprecation
+  warnings. The screen is written and checked against 9.5.0. File:
+  `main/idf_component.yml`.
+
+#### Changed
+- **Printer status requests**: after the last report the printer sent by
+  itself, at 30 s, then 1, 3 and 5 min apart, then every 5 min (was every 3
+  min). A request unanswered for 20 s marks the printer **offline** (was 5
+  min without reports), and it stays offline until a report arrives.
+  **Refresh** button on "Printer: right now" asks at once. Files:
+  `main/bambu.c/.h`, `main/webcfg.c`.
+- Nozzles shown as L / R (index 0 is the right nozzle). File: `main/webcfg.c`.
+
+#### Added
+- **Fan follows the printer** (web settings, off by default; delay default
+  15 min, 0-240). The plug goes on when a print starts and off the delay
+  after it finishes, fails or is cancelled, only if that print really started
+  (seen printing). If contact is lost during a print (cloud connection down,
+  or the printer stops answering), the same countdown starts; if the printer
+  comes back still printing (a new report is required), it is cancelled. A
+  manual press (web Fan on/off or the panel button) wins until the next print
+  start or end and cancels a running countdown. The printer card shows the fan
+  state, the countdown or what the automation last did. Runs on the device
+  (bambu task decides; app_main's plug worker switches). New settings fields
+  appended: `fan_follows_printer`, `fan_off_delay_min`. Files: `main/bambu.c/.h`,
+  `main/app_main.c`, `main/webcfg.c`, `main/settings.c/.h`.
+
+#### Tests
+- Bambu harness: the request schedule (30 s / 1 / 3 / 5 / 5 min, replies do
+  not reset it, unprompted reports do), offline after 20 s and staying
+  offline, Refresh; fan automation: no action for a print that never started,
+  on at start, off after the delay, manual press wins, contact lost and back
+  still printing (cancelled), lost and not back (off), printer stops
+  answering (off), switched off (nothing).
+- Web harness and page test: refresh endpoint, fan settings and clamping,
+  manual press reported, fan row and countdown, L / R order, offline card.
+
+#### Not verified here
+- ESP-IDF compile; the real socket count in use; whether Bambu printers
+  answer `pushall` every time (if one ever does not, the card shows offline
+  for a while). If WiFi itself is down when the countdown ends, the plug
+  cannot be reached and stays as it is.
+
 ### [1.7.3-fork.10.1] - 2026-12-11
 
 Fixes from the owner's fork.10 device test (17 tests: all passed, with these

@@ -553,7 +553,14 @@ static void panel_opened(void)
 }
 
 static void panel_plug_check(void) { plug_request(TAPO_STATUS); }
-static void panel_plug_set(bool on) { plug_request(on ? TAPO_ON : TAPO_OFF); }
+static void panel_plug_set(bool on)
+{
+    bambu_fan_manual(on); // fork.10.2: wins over the automation until the next print event
+    plug_request(on ? TAPO_ON : TAPO_OFF);
+}
+
+// fork.10.2: "Fan follows the printer" (called from the bambu task)
+static void printer_fan(bool on) { plug_request(on ? TAPO_ON : TAPO_OFF); }
 
 // ------------------------------------------------------- fork.10: sleep
 // Sleep (web page or panel): the screen shows only the clock and the date;
@@ -1247,6 +1254,7 @@ void app_main(void)
     webcfg_set_sleep(web_sleep);                           // fork.10
     ha_mqtt_start();
     mem_step("MQTT (Home Assistant)");
+    bambu_set_fan_cb(printer_fan); // fork.10.2
     bambu_init(); // fork.10: does nothing until printer monitoring is on
     mem_step("printer monitoring");
 

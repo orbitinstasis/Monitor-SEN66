@@ -43,7 +43,8 @@ const NOW=Math.floor(Date.now()/1000);
 let HIST='time,epoch,co2,pm25,pm10\n'+[30,20,10,0].map((m,i)=>'x,'+(NOW-m*60)+','+(600+i*100)+','+(5+i)+','+(9+i)).join('\n')+'\n';
 const PRPOST=[];
 let PRS={enabled:true,signed_in:true,account:'b***@x.com',region:0,pending:'',conn:'connected',msg:'',serial:'0938AB1C4F21',report_age_s:2,connected_s:60,
- printers:[{serial:'0938AB1C4F21',name:'X2D',model:'Bambu Lab X2D',online:true}],
+ printers:[{serial:'0938AB1C4F21',name:'X2D',model:'Bambu Lab X2D',online:true}],offline:false,
+ fan:{follows:true,delay_min:15,off_in_s:-1,note:'on: print started 19:31',plug:'on',busy:false},
  printer:{have:true,state:'RUNNING',percent:47,remaining_min:98,layer:112,total_layers:240,file:'airring_case_v3',speed:2,error:0,
   nozzles:[258,38],nozzle_target:null,bed:100,bed_target:100,chamber:52,tray_now:0,
   ams:[{id:0,hum:22,temp:null,trays:[{type:'ABS',rgb:'000000'},{type:'ABS',rgb:'FFFFFF'},null,null]},{id:128,hum:12,temp:65,trays:[{type:'ASA',rgb:'2563EB'}]}],hms:[]}};
@@ -86,13 +87,17 @@ let PRS={enabled:true,signed_in:true,account:'b***@x.com',region:0,pending:'',co
   await eval('prRefresh()');
   assert.equal(els.prst.textContent,'Printing airring_case_v3');assert(els.prsub.textContent.includes('layer 112 of 240'));
   assert(els.prsub.textContent.includes('1 h 38 min left'));assert.equal(els.prpct.textContent,'47%');
-  const tab=els.prtab.innerHTML;assert(tab.includes('R 258 / L 38 C')&&tab.includes('100 / 100 C')&&tab.includes('52 C')&&tab.includes('Standard'),tab);
+  const tab=els.prtab.innerHTML;assert(tab.includes('L 38 / R 258 C')&&tab.includes('100 / 100 C')&&tab.includes('52 C')&&tab.includes('Standard'),tab);
   assert(tab.includes('AMS 1')&&tab.includes('ABS (in use)')&&tab.includes('AMS HT')&&tab.includes('humidity 12 %')&&tab.includes('empty'));
   assert(tab.includes('Printer alerts')&&tab.includes('none')&&tab.includes('updated 2 s ago'));
   assert(!tab.includes('%</span>'),'no filament percentages');
   assert(els.pracct.innerHTML.includes('Signed in')&&els.prsignin.hidden===true);
   assert(els.prsel.innerHTML.includes('serial ending 4F21'));
-  PRS={...PRS,printer:{...PRS.printer},report_age_s:600};await eval('prRefresh()');assert.equal(els.prst.textContent,'Printer offline or silent');
+  assert(tab.includes('Plug on &middot; on: print started 19:31'),'fan row');
+  PRS={...PRS,fan:{...PRS.fan,off_in_s:600}};await eval('prRefresh()');assert(els.prtab.innerHTML.includes('off in 10 min'),'countdown');
+  assert.equal(els.prff.checked,true);assert.equal(String(els.prfd.value),'15');
+  await eval('prRefreshNow()');assert.deepEqual(PRPOST[PRPOST.length-1],['/api/printer?do=refresh',{}]);PRPOST.length=0;
+  PRS={...PRS,printer:{...PRS.printer},offline:true,report_age_s:70};await eval('prRefresh()');assert.equal(els.prst.textContent,'Printer offline');
   assert(!els.prtab.innerHTML.includes('Nozzle')&&!els.prtab.innerHTML.includes('AMS')&&els.prtab.innerHTML.includes('Connection'),'fork.10.1: no stale stats when offline');
   assert(els.prring.style.display=='none');
   // fork.10.1: an unsaved tick of the master switch survives the 5 s refresh

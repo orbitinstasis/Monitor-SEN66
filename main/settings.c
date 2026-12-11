@@ -52,6 +52,7 @@ void settings_defaults(settings_t *s)
     // dB for everyone equally; the ES7210 gain is fixed in the driver, so the
     // value holds from board to board.
     s->noise_offset_db = 112;
+    s->fan_off_delay_min = SETTINGS_FAN_DELAY_DEFAULT; // fork.10.2
 
     // VOC: 100 is the room's normal air on Sensirion's index; 250 is clearly
     // elevated. The rise alert catches a leak before the absolute level gets
@@ -105,6 +106,7 @@ void settings_sanitize_display(settings_t *s)
     // to be very dim).
     if (s->clock_brightness < 1) s->clock_brightness = 1;
     if (s->default_page > SETTINGS_PAGE_CLOCK) s->default_page = 0;
+    if (s->fan_off_delay_min > SETTINGS_FAN_DELAY_MAX) s->fan_off_delay_min = SETTINGS_FAN_DELAY_MAX;
     // fork.10: the noise page (5) is gone
     if (s->default_page >= SETTINGS_PAGES && s->default_page != SETTINGS_PAGE_CLOCK) s->default_page = 0;
 }

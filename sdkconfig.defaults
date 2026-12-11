@@ -39,6 +39,10 @@ CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
 
+# fork.10.2: 16 sockets (was 10). The web server alone could hold all 10, and
+# then the Bambu, Tapo and MQTT connections failed ("error in accept (23)").
+CONFIG_LWIP_MAX_SOCKETS=16
+
 # fork.10.1: mDNS (airring.local) keeps its allocations in PSRAM
 CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
 

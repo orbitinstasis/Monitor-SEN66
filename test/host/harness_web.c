@@ -30,6 +30,8 @@ int bambu_web_code(const char*c,char*o,size_t n){snprintf(LAST_CODE,sizeof LAST_
 int bambu_web_select(const char*s,char*o,size_t n){snprintf(LAST_SERIAL,sizeof LAST_SERIAL,"%s",s);return snprintf(o,n,"{\"ok\":true}");}
 int bambu_web_list(char*o,size_t n){return snprintf(o,n,"{\"ok\":true}");}
 int bambu_web_logout(char*o,size_t n){return snprintf(o,n,"{\"ok\":true}");}
+static int MANUAL=-1,REFRESHES; void bambu_fan_manual(bool on){MANUAL=on;}
+int bambu_web_refresh(char*o,size_t n){REFRESHES++;return snprintf(o,n,"{\"ok\":true}");}
 static bool SLEEP_OK=true; static int SLEEPS; static bool sleep_fn(void){SLEEPS++;return SLEEP_OK;}
 // ---------- other deps
 void display_set_brightness(uint8_t b){(void)b;}
@@ -154,7 +156,14 @@ int main(int argc,char**argv){
     SLEEP_OK=false; get(h_sleep,NULL); assert(OUTERR==500);
     assert(webcfg_start(NULL)==ESP_OK); webcfg_stop(); webcfg_stop(); assert(STOPPED==1); assert(webcfg_start(NULL)==ESP_OK);
     get(h_state,NULL); assert(strstr(OUT,"\"heap_kb\":94") && !strstr(OUT,"noise") && !strstr(OUT,"\"mic\""));
-    puts("fork.10 printer, sleep and state OK"); }
+    puts("fork.10 printer, sleep and state OK");
+    // fork.10.2: refresh, fan settings, manual plug press, socket cap
+    httpd_req_t r4={0}; r4.query="do=refresh"; h_printer_post(&r4); assert(REFRESHES==1);
+    post("{\"fan_follows_printer\":1,\"fan_off_delay_min\":\"9999\"}"); assert(c->fan_follows_printer && c->fan_off_delay_min==SETTINGS_FAN_DELAY_MAX);
+    get(h_settings_get,NULL); assert(strstr(OUT,"\"fan_follows_printer\":1")&&strstr(OUT,"\"fan_off_delay_min\":240"));
+    settings_defaults(c); assert(!c->fan_follows_printer && c->fan_off_delay_min==15);
+    MANUAL=-1; get(h_tapo,"do=status"); assert(MANUAL==-1); get(h_tapo,"do=off"); assert(MANUAL==0);
+    puts("fork.10.2 refresh, fan settings and manual press OK"); }
   if(form){ settings_defaults(c); post(form); printf("browser form POST: %zu bytes -> %s (err %d)\n",strlen(form),OUT,OUTERR);
     // whatever came in, what is stored must be valid
     for(int m=0;m<AIR_METRIC_COUNT;m++){ const alarm_limits_t*l=alarm_rule_limits((air_metric_t)m); const alarm_rule_t*r=&c->alarm_rule[m];

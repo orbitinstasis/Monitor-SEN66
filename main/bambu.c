@@ -4,12 +4,14 @@
 #include "bambu_proto.h"
 #include "net.h"
 #include "settings.h"
+#include "tapo.h"
 #include "version.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -27,7 +29,11 @@ static const char *TAG = "bambu";
 #define HTTP_TIMEOUT_MS   15000
 #define HTTP_RESP_MAX     16384        // the printer list is a few KB
 #define REPORT_MAX        (64 * 1024)  // a full status report is ~10-30 KB
-#define PUSHALL_EVERY_US  (180LL * 1000000)  // no report for 3 min: ask again
+// fork.10.2 (owner): status requests after the last report the printer sent
+// on its own: at 30 s, then 1 min, 3 min and 5 min apart, then every 5 min.
+// A request with no reply within REPLY_WAIT_US means the printer is offline.
+static const int PUSH_GAP_S[] = {30, 60, 180, 300};
+#define REPLY_WAIT_US     (20LL * 1000000)
 #define BACKOFF_MIN_S     5
 #define BACKOFF_MAX_S     300
 #define MQTT_PORT         8883
@@ -66,6 +72,20 @@ static bool s_list_tried;               // fork.10.1: list fetched since boot / 
 static conn_t s_conn = CONN_OFF;
 static char s_msg[112];                 // last problem, for the page
 static int64_t s_last_report_us, s_last_pushall_us, s_since_us, s_next_try_us;
+static int64_t s_push_ref_us;           // last report the printer sent unasked (or connect)
+static int s_push_idx;                  // status requests since s_push_ref_us
+static bool s_awaiting;                 // a status request is waiting for its reply
+static bool s_refresh;                  // web Refresh button
+static bool s_offline;                  // a request went unanswered; cleared by the next report
+static bool s_fresh;                    // a report arrived since the last (re)connect
+// fork.10.2: fan automation (see fan_tick)
+static void (*s_fan_cb)(bool on);
+static bool s_job_active;               // a print really started and has not ended
+static bool s_manual;                   // manual plug press: wins until the next print event
+static int64_t s_off_due_us;            // fan-off countdown deadline, 0 = none
+static bool s_off_for_contact;          // the countdown started because contact was lost
+static char s_prev_state[16];
+static char s_fan_note[64];             // what the automation last did, for the page
 static int s_backoff_s;
 static bool s_restart;                  // settings changed: start the session afresh
 static bool s_paused;
@@ -75,6 +95,8 @@ static char s_topic_rx[48], s_topic_tx[48], s_client_id[32], s_user[24];
 static char *s_rx;
 static size_t s_rx_cap;
 
+static bool ensure_init(void);
+static bool ensure_init_lock(void) { return ensure_init(); }
 static void lock(void) { xSemaphoreTake(s_mx, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_mx); }
 
@@ -206,13 +228,16 @@ static void mqtt_ev(void *arg, esp_event_base_t base, int32_t id, void *data)
         lock();
         s_conn = CONN_CONNECTED;
         s_backoff_s = 0;
-        s_since_us = s_last_pushall_us = esp_timer_get_time();
+        s_since_us = s_last_pushall_us = s_push_ref_us = esp_timer_get_time();
+        s_push_idx = 0;
+        s_awaiting = true;
         set_msg("");
         unlock();
         ESP_LOGI(TAG, "connected to the Bambu cloud; asked the printer for its status");
         break;
     case MQTT_EVENT_DISCONNECTED:
         lock();
+        s_fresh = false;
         if (s_conn != CONN_REFUSED && s_conn != CONN_PAUSED && s_conn != CONN_OFF) {
             s_backoff_s = s_backoff_s ? (s_backoff_s * 2 > BACKOFF_MAX_S ? BACKOFF_MAX_S : s_backoff_s * 2)
                                       : BACKOFF_MIN_S;
@@ -262,7 +287,20 @@ static void mqtt_ev(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (off + ev->data_len < total) break; // more pieces to come
         s_rx[total] = '\0';
         lock();
-        if (bambu_report_apply(&s_st, s_rx)) s_last_report_us = esp_timer_get_time();
+        if (bambu_report_apply(&s_st, s_rx)) {
+            const int64_t t = esp_timer_get_time();
+            // A report soon after a status request is its reply; any other
+            // report means the printer is talking by itself: start the
+            // request schedule again.
+            if (!(s_awaiting && t - s_last_pushall_us < REPLY_WAIT_US)) {
+                s_push_ref_us = t;
+                s_push_idx = 0;
+            }
+            s_awaiting = false;
+            s_offline = false;
+            s_fresh = true;
+            s_last_report_us = t;
+        }
         unlock();
         break;
     }
@@ -335,6 +373,95 @@ static void mqtt_start(void)
     if (ok) ESP_LOGI(TAG, "connecting to %s:%d for printer %s", s_broker[region()], MQTT_PORT, c->bambu_serial);
 }
 
+
+// ------------------------------------------------------------ fan automation
+// fork.10.2 (owner). With "Fan follows the printer" on: the plug goes on
+// when a print starts; when it finishes, fails or is cancelled, a countdown
+// of fan_off_delay_min starts and the plug goes off at its end. The countdown
+// only runs if that print really started (seen printing here). If contact
+// with the printer is lost while a print runs (cloud connection down, or a
+// status request gets no reply), the countdown starts too; if the printer
+// comes back still printing, it is cancelled. A manual press wins until the
+// next print event.
+static bool printing_state(const char *s)
+{
+    return !strcmp(s, "RUNNING") || !strcmp(s, "PREPARE") || !strcmp(s, "PAUSE");
+}
+
+static void fan_note(const char *what, bool with_time)
+{
+    char hm[8] = "";
+    const time_t t = time(NULL);
+    if (with_time && t > 1700000000) {
+        struct tm lt;
+        localtime_r(&t, &lt);
+        strftime(hm, sizeof(hm), " %H:%M", &lt);
+    }
+    snprintf(s_fan_note, sizeof(s_fan_note), "%s%s", what, hm);
+}
+
+static void fan_tick(int64_t now)
+{
+    const settings_t *c = settings_get();
+    int act = -1; // 0 = off, 1 = on
+    lock();
+    if (!c->fan_follows_printer || !c->printer_monitoring || s_paused) {
+        s_off_due_us = 0;
+        unlock();
+        return;
+    }
+    // Contact needs a report since the last (re)connect, and no unanswered
+    // request: stale values from before a loss must not cancel the countdown.
+    const bool contact = s_conn == CONN_CONNECTED && s_st.have_report && s_fresh && !s_offline;
+    const int64_t delay = (int64_t)c->fan_off_delay_min * 60 * 1000000;
+    if (contact) {
+        const bool printing = printing_state(s_st.state);
+        if (printing && !s_job_active) {
+            s_job_active = true;
+            s_manual = false;
+            s_off_due_us = 0;
+            act = 1;
+            fan_note("on: print started", true);
+        } else if (printing && s_off_due_us && s_off_for_contact) {
+            s_off_due_us = 0;
+            fan_note("on: printer back, still printing", true);
+        } else if (!printing && s_job_active) {
+            s_job_active = false;
+            s_manual = false;
+            s_off_due_us = now + delay;
+            s_off_for_contact = false;
+            fan_note(!strcmp(s_st.state, "FAILED") ? "print failed or cancelled" : "print finished", true);
+        }
+    } else if (s_job_active && !s_off_due_us && !s_manual) {
+        s_off_due_us = now + delay;
+        s_off_for_contact = true;
+        fan_note("contact with the printer lost", true);
+    }
+    if (s_off_due_us && now >= s_off_due_us) {
+        s_off_due_us = 0;
+        if (s_off_for_contact) s_job_active = false;
+        act = 0;
+        fan_note("off: countdown ended", true);
+    }
+    unlock();
+    if (act >= 0) {
+        ESP_LOGI(TAG, "fan follows the printer: %s", s_fan_note);
+        if (s_fan_cb) s_fan_cb(act == 1);
+    }
+}
+
+void bambu_set_fan_cb(void (*cb)(bool on)) { s_fan_cb = cb; }
+
+void bambu_fan_manual(bool on)
+{
+    if (!ensure_init_lock()) return;
+    lock();
+    s_manual = true;
+    s_off_due_us = 0;
+    fan_note(on ? "on by hand" : "off by hand", true);
+    unlock();
+}
+
 // One step of the background task (also driven directly by the host test).
 // Decides under s_mx, then acts on the MQTT client without it.
 static void bambu_tick(void)
@@ -352,7 +479,10 @@ static void bambu_tick(void)
         mqtt_stop();
         lock();
         bambu_status_reset(&s_st);
-        s_last_report_us = s_last_pushall_us = s_since_us = 0;
+        s_last_report_us = s_last_pushall_us = s_since_us = s_push_ref_us = 0;
+        s_push_idx = 0;
+        s_awaiting = false;
+        s_offline = s_fresh = false;
         s_backoff_s = 0;
         s_next_try_us = 0;
         s_conn = CONN_OFF;
@@ -380,14 +510,21 @@ static void bambu_tick(void)
         s_conn = CONN_CONNECTING;
         act = DO_RECONNECT;
     } else if (s_conn == CONN_CONNECTED) {
-        // No report for 3 minutes (printer off, or the reports stopped):
-        // ask again. A printer switched on later answers within minutes.
-        const int64_t last = s_last_report_us > s_last_pushall_us ? s_last_report_us : s_last_pushall_us;
-        if (now - last >= PUSHALL_EVERY_US) {
+        // Status requests on the schedule above (a printer switched on later
+        // answers the next one), or at once for the web Refresh button.
+        int64_t due = 0;
+        for (int i = 0; i <= s_push_idx; i++) due += (int64_t)PUSH_GAP_S[i < 3 ? i : 3] * 1000000;
+        if (s_refresh || now - s_push_ref_us >= due) {
+            if (!s_refresh) s_push_idx++;
+            s_refresh = false;
             s_last_pushall_us = now;
+            s_awaiting = true;
             act = DO_PUSHALL;
         }
     }
+    // fork.10.2: offline stays set until the printer sends a report again
+    // (a later request must not make it look online for 20 s)
+    if (s_conn == CONN_CONNECTED && s_awaiting && now - s_last_pushall_us >= REPLY_WAIT_US) s_offline = true;
     unlock();
 
     switch (act) {
@@ -396,10 +533,11 @@ static void bambu_tick(void)
     case DO_RECONNECT: esp_mqtt_client_reconnect(s_mqtt); break;
     case DO_PUSHALL:
         esp_mqtt_client_publish(s_mqtt, s_topic_tx, PUSHALL, 0, 0, 0);
-        ESP_LOGI(TAG, "no report for 3 min: asked the printer for its status");
+        ESP_LOGI(TAG, "asked the printer for its status");
         break;
     default: break;
     }
+    fan_tick(now);
 }
 
 #ifdef BAMBU_HOST_TEST
@@ -742,6 +880,16 @@ static void list_once(void)
     if (pick) settings_save();
 }
 
+int bambu_web_refresh(char *out, size_t len)
+{
+    if (!ensure_init()) return reply(out, len, false, "", "out of memory");
+    lock();
+    const bool ok = s_conn == CONN_CONNECTED;
+    if (ok) s_refresh = true; // the task sends it within a second
+    unlock();
+    return reply(out, len, ok, "done", ok ? "Asked the printer for its status." : "Not connected to the Bambu cloud.");
+}
+
 #ifdef BAMBU_HOST_TEST
 void bambu_test_forget_list(void) { s_nprinters = 0; s_list_tried = false; }
 #endif
@@ -763,12 +911,23 @@ int bambu_web_state(char *out, size_t len)
     const conn_t conn = c->printer_monitoring ? s_conn : CONN_OFF;
     const long age = s_last_report_us ? (long)((now - s_last_report_us) / 1000000) : -1;
     const long since = (conn == CONN_CONNECTED && s_since_us) ? (long)((now - s_since_us) / 1000000) : -1;
+    // fork.10.2
+    const bool offline = conn == CONN_CONNECTED && s_offline;
+    const long off_in = s_off_due_us ? (long)((s_off_due_us - now + 999999) / 1000000) : -1;
+    const tapo_known_t pk = tapo_last();
+    char note[2 * sizeof(s_fan_note)];
+    bambu_json_escape(note, sizeof(note), s_fan_note);
     int n = snprintf(out, len,
                      "{\"enabled\":%s,\"signed_in\":%s,\"account\":\"%s\",\"region\":%d,\"pending\":\"%s\","
                      "\"conn\":\"%s\",\"msg\":\"%s\",\"serial\":\"%s\",\"report_age_s\":%ld,\"connected_s\":%ld,"
-                     "\"printers\":[",
+                     "\"offline\":%s,\"fan\":{\"follows\":%s,\"delay_min\":%u,\"off_in_s\":%ld,\"note\":\"%s\","
+                     "\"plug\":\"%s\",\"busy\":%s},\"printers\":[",
                      c->printer_monitoring ? "true" : "false", signed_in ? "true" : "false", masked,
-                     c->bambu_region, pending, CONN_NAME[conn], msg, c->bambu_serial, age, since);
+                     c->bambu_region, pending, CONN_NAME[conn], msg, c->bambu_serial, age, since,
+                     offline ? "true" : "false", c->fan_follows_printer ? "true" : "false",
+                     c->fan_off_delay_min, off_in, note,
+                     !c->tapo_host[0] ? "none" : pk == TAPO_KNOWN_ON ? "on" : pk == TAPO_KNOWN_OFF ? "off" : "unknown",
+                     tapo_busy() ? "true" : "false");
     for (int i = 0; i < s_nprinters && n > 0 && (size_t)n < len; i++) {
         char nm[2 * sizeof(s_printers[0].name)], md[2 * sizeof(s_printers[0].model)];
         bambu_json_escape(nm, sizeof(nm), s_printers[i].name);

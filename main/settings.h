@@ -104,7 +104,15 @@ typedef struct {
     char bambu_email[64];     // account signed in with ("" = signed out)
     char bambu_user[24];      // MQTT user name "u_<uid>", from the sign-in
     char bambu_serial[24];    // chosen printer ("" = none chosen yet)
+
+    // fork.10.2: fan plug follows the printer (on at print start, off this
+    // many minutes after it ends or after contact with it is lost)
+    bool fan_follows_printer; // default off
+    uint16_t fan_off_delay_min; // 0..SETTINGS_FAN_DELAY_MAX, default 15
 } settings_t;
+
+#define SETTINGS_FAN_DELAY_DEFAULT 15
+#define SETTINGS_FAN_DELAY_MAX     240
 
 #define SETTINGS_PAGE_CLOCK 6            // default_page value for clock mode
 #define SETTINGS_CLOCK_BRIGHTNESS_DEFAULT 40

@@ -140,6 +140,7 @@ static const char k_page[] =
 /* fork.10: Bambu printer monitoring, phase 1a (approved mockup minus the
    filament percentages, the fan automation and the chimes) */
 "<h2>Printer: right now</h2><div class=card>\n"
+"<button type=button class=alt style='float:right;margin:0 0 0 8px' onclick=prRefreshNow()>Refresh</button>\n"
 "<div style='display:flex;align-items:center;gap:14px;flex-wrap:wrap'>\n"
 "<div id=prring style='width:64px;height:64px;border-radius:32px;background:#334155;display:none;align-items:center;justify-content:center'><div id=prpct style='width:48px;height:48px;border-radius:24px;background:#1e293b;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px'></div></div>\n"
 "<div style='flex:1 1 260px;min-width:0'><div id=prst style='font-weight:600;font-size:17px'>--</div><div id=prsub class=hint></div></div></div>\n"
@@ -149,6 +150,9 @@ static const char k_page[] =
 "<div class=pg><input type=checkbox id=prm onchange=prDirty()><span>Printer monitoring</span></div>\n"
 "<div class=hint>The master switch. Off: no connection to Bambu at all. Takes effect after Save and restart.</div>\n"
 "<label>Bambu Lab account region</label><select id=prreg onchange=prDirty()><option value=0>Global (bambulab.com)</option><option value=1>China (bambulab.cn)</option></select>\n"
+"<div class=pg style='margin-top:14px'><input type=checkbox id=prff onchange=prDirty()><span>Fan follows the printer</span></div>\n"
+"<label>Turn the fan off this long after the print ends (minutes)</label><input id=prfd type=number min=0 max=" WEB_STR(SETTINGS_FAN_DELAY_MAX) " oninput=prDirty()>\n"
+"<div class=hint>Needs the fan plug set up. The plug goes on when a print starts and off this long after it finishes, fails or is cancelled (only if the print really started). If the monitor loses contact with the printer during a print, the same countdown starts; if the printer comes back still printing, it is cancelled. Pressing Fan on/off (here or on the screen) wins until the next print starts or ends.</div>\n"
 "<button type=button class=alt onclick=prSave()>Save and restart</button>\n"
 "<label style='margin-top:18px'>Bambu Lab account</label>\n"
 "<div id=pracct class=row style='align-items:center'></div>\n"
@@ -551,12 +555,13 @@ static const char k_page[] =
 "function ago(s){return s<90?s+' s':Math.round(s/60)+' min'}\n"
 "async function prRefresh(){try{PR=await(await fetch('/api/printer')).json()}catch(e){return}prDraw()}\n"
 "function prDraw(){const P=PR.printer||{},st=document.getElementById('prst'),sub=document.getElementById('prsub'),ring=document.getElementById('prring');\n"
-" if(!PRD){document.getElementById('prm').checked=!!PR.enabled;document.getElementById('prreg').value=String(PR.region||0)}\n"
+" const F=PR.fan||{};if(!PRD){document.getElementById('prm').checked=!!PR.enabled;document.getElementById('prreg').value=String(PR.region||0);\n"
+"  document.getElementById('prff').checked=!!F.follows;document.getElementById('prfd').value=F.delay_min!=null?F.delay_min:15}\n"
 " const C={off:'Printer monitoring is off',signed_out:'Not signed in to Bambu',no_printer:'Choose a printer below',no_wifi:'No WiFi',connecting:'Connecting to the Bambu cloud...',waiting:'Connection lost, retrying',refused:'Bambu refused the sign-in: sign in again',paused:'Asleep'};\n"
 " let t='',s='',rows='',show=false;\n"
 " if(PR.conn!='connected'){t=C[PR.conn]||PR.conn;s=PR.msg||''}\n"
-" else if(!P.have||PR.report_age_s<0){t='Connected, waiting for the printer';s='No report yet: the printer may be off. The monitor asks again every 3 minutes.'}\n"
-" else if(PR.report_age_s>300){t='Printer offline or silent';s='Last report '+ago(PR.report_age_s)+' ago. The monitor asks again every 3 minutes, so it notices when you switch the printer on.'}\n"
+" else if(PR.offline){t='Printer offline';s='It did not answer a status request'+(PR.report_age_s>=0?' (last report '+ago(PR.report_age_s)+' ago)':'')+'. The monitor keeps asking, up to every 5 minutes, so it notices when you switch it on.'}\n"
+" else if(!P.have||PR.report_age_s<0){t='Connected, waiting for the printer';s='No report yet.'}\n"
 " else{const act=['RUNNING','PAUSE','PREPARE'].includes(P.state);show=act&&P.percent>=0;\n"
 "  t=(PST[P.state]||P.state||'Unknown')+(P.file&&P.state!='IDLE'?' '+P.file:'');\n"
 "  const bits=[];if(act&&P.layer>=0&&P.total_layers>0)bits.push('layer '+P.layer+' of '+P.total_layers);\n"
@@ -566,8 +571,9 @@ static const char k_page[] =
 " if(show){ring.style.background='conic-gradient(#38bdf8 0 '+P.percent+'%, #334155 '+P.percent+'% 100%)';document.getElementById('prpct').textContent=P.percent+'%'}\n"
 " const R=(k,v,c)=>rows+='<tr><td>'+k+'</td><td'+(c?' style=\"color:'+c+'\"':'')+'>'+v+'</td></tr>';\n"
 /* fork.10.1: no stale values once the printer has gone quiet (offline) */
-" if(P.have&&PR.conn=='connected'&&PR.report_age_s>=0&&PR.report_age_s<=300){\n"
-"  const nz=P.nozzles||[];if(nz.length)R('Nozzle',(nz.length>1?nz.map((v,i)=>(i?'L ':'R ')+(v==null?'--':v)).join(' / '):(nz[0]==null?'--':nz[0]))+(P.nozzle_target>0&&nz.length==1?' / '+P.nozzle_target:'')+' C');\n"
+" if(P.have&&PR.conn=='connected'&&!PR.offline&&PR.report_age_s>=0){\n"
+/* fork.10.2: left nozzle first (index 0 is the right one on H2D/X2D) */
+"  const nz=P.nozzles||[],nv=v=>v==null?'--':v;if(nz.length)R('Nozzle',(nz.length>1?'L '+nv(nz[1])+' / R '+nv(nz[0]):nv(nz[0]))+(P.nozzle_target>0&&nz.length==1?' / '+P.nozzle_target:'')+' C');\n"
 "  if(P.bed!=null)R('Bed',P.bed+(P.bed_target>0?' / '+P.bed_target:'')+' C');\n"
 "  if(P.chamber!=null)R('Chamber',P.chamber+' C');\n"
 "  if(P.speed)R('Speed',SPD[P.speed]||P.speed);\n"
@@ -576,6 +582,9 @@ static const char k_page[] =
 "   if(a.hum>=0)v+=' &middot; humidity '+a.hum+' %';if(a.temp!=null)v+=' &middot; '+a.temp+' C';R(nm,v)}\n"
 "  const al=(P.hms||[]).slice();if(P.error)al.unshift('error '+P.error.toString(16).toUpperCase());\n"
 "  R('Printer alerts',al.length?al.map(esc).join(', '):'none',al.length?'#f59e0b':'#22c55e')}\n"
+" if(PR.enabled&&F.plug&&F.plug!='none'){const pl=F.busy?'checking...':F.plug;let fv='Plug '+pl;\n"
+"  if(F.follows)fv+=F.off_in_s>=0?' &middot; off in '+hm(Math.ceil(F.off_in_s/60)):(F.note?' &middot; '+esc(F.note):' &middot; follows the printer');\n"
+"  R('Fan',fv,F.plug=='on'?'#22c55e':null)}\n"
 " if(PR.enabled)R('Connection','Bambu cloud, '+(PR.conn=='connected'?'connected'+(PR.report_age_s>=0?' &middot; updated '+ago(PR.report_age_s)+' ago':''):(C[PR.conn]||PR.conn).toLowerCase()));\n"
 " document.getElementById('prtab').innerHTML=rows;\n"
 " document.getElementById('pracct').innerHTML=PR.signed_in?'<span class=ok style=\"font-weight:600\">Signed in</span><span class=hint style=\"margin:0\">as '+esc(PR.account)+'</span><button type=button class=alt onclick=prLogout()>Sign out</button>':'<span class=warn>Signed out</span>';\n"
@@ -592,11 +601,16 @@ static const char k_page[] =
 "function prSelect(v){if(v)prPost('select',{serial:v})}\n"
 "function prList(){prPost('list')}\n"
 "function prLogout(){if(confirm('Sign out of Bambu? The token is deleted from this device.'))prPost('logout')}\n"
-"async function prSave(){const r=await fetch('/api/settings',{method:'POST',body:JSON.stringify({printer_monitoring:document.getElementById('prm').checked?1:0,bambu_region:+document.getElementById('prreg').value})});\n"
+"function prRefreshNow(){prPost('refresh')}\n"
+"async function prSave(){const r=await fetch('/api/settings',{method:'POST',body:JSON.stringify({printer_monitoring:document.getElementById('prm').checked?1:0,bambu_region:+document.getElementById('prreg').value,\n"
+" fan_follows_printer:document.getElementById('prff').checked?1:0,fan_off_delay_min:+document.getElementById('prfd').value||0})});\n"
 " document.getElementById('prmsg').textContent=r.ok?'Saved. Restarting...':'Error saving'}\n"
 "async function sleepNow(){if(!confirm('Put the monitor to sleep? Readings, alarms and this page stop until you touch the screen.'))return;\n"
 " const r=await fetch('/api/sleep',{method:'POST'});document.getElementById('msg').textContent=await r.text()}\n"
-"load();refresh();hist();prRefresh();setInterval(refresh,5000);setInterval(hist,60000);setInterval(prRefresh,5000);\n"
+/* fork.10.2: one poll every 5 s, the two requests one after the other, so
+   the page holds one connection to the device at a time */
+"async function poll(){try{await refresh()}catch(e){}try{await prRefresh()}catch(e){}}\n"
+"load();poll();hist();setInterval(poll,5000);setInterval(hist,60000);\n"
 "</script></html>\n";
 
 static esp_err_t h_root(httpd_req_t *req)
@@ -755,6 +769,8 @@ static void json_fork6(char *buf, size_t len, int *n, const settings_t *c)
     // fork.10 (same GET and backup path)
     jappend(buf, len, n, ",\"printer_monitoring\":%d,\"bambu_region\":%u",
             c->printer_monitoring ? 1 : 0, c->bambu_region);
+    jappend(buf, len, n, ",\"fan_follows_printer\":%d,\"fan_off_delay_min\":%u", // fork.10.2
+            c->fan_follows_printer ? 1 : 0, c->fan_off_delay_min);
 }
 
 // Ranges and suggested defaults of every rule, for the panel's table and its
@@ -974,6 +990,8 @@ static esp_err_t h_settings_post(httpd_req_t *req)
     // token and printer are set through /api/printer, not this form)
     if (get_num(root, "printer_monitoring", &d)) c->printer_monitoring = (d != 0);
     if (get_num(root, "bambu_region", &d))       c->bambu_region = (d == 1) ? 1 : 0;
+    if (get_num(root, "fan_follows_printer", &d)) c->fan_follows_printer = (d != 0);       // fork.10.2
+    if (get_num(root, "fan_off_delay_min", &d))   c->fan_off_delay_min = num_u16(d, 0, SETTINGS_FAN_DELAY_MAX);
     cJSON_Delete(root);
     settings_sanitize_display(c); // brightness never below its floor
 
@@ -1235,6 +1253,9 @@ static esp_err_t h_tapo(httpd_req_t *req)
         if (strcmp(v, "on") == 0) a = TAPO_ON;
         else if (strcmp(v, "off") == 0) a = TAPO_OFF;
     }
+    // fork.10.2: a manual switch wins over "Fan follows the printer" until
+    // the next print event
+    if (a != TAPO_STATUS) bambu_fan_manual(a == TAPO_ON);
     tapo_result_t r;
     tapo_run(a, &r);
     // msg is ASCII from tapo.c with no quotes or backslashes, but escape
@@ -1439,6 +1460,7 @@ static esp_err_t h_printer_post(httpd_req_t *req)
     else if (!strcmp(what, "select")) n = bambu_web_select(cJSON_IsString(js) ? js->valuestring : "", out, sizeof(out));
     else if (!strcmp(what, "list")) n = bambu_web_list(out, sizeof(out));
     else if (!strcmp(what, "logout")) n = bambu_web_logout(out, sizeof(out));
+    else if (!strcmp(what, "refresh")) n = bambu_web_refresh(out, sizeof(out)); // fork.10.2
     else n = snprintf(out, sizeof(out), "{\"ok\":false,\"step\":\"\",\"msg\":\"unknown action\"}");
     if (cJSON_IsString(jp) && jp->valuestring) memset(jp->valuestring, 0, strlen(jp->valuestring));
     cJSON_Delete(root);
@@ -1474,6 +1496,11 @@ esp_err_t webcfg_start(webcfg_sample_fn get_sample)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;          // OTA and cJSON need headroom
     cfg.max_uri_handlers = 24;     // fork.10: 19 routes in use; headroom for more
+    // fork.10.2: the default 7 connections (+3 internal) took 10 of the
+    // device's 10 sockets, so the Bambu, plug and MQTT connections failed
+    // ("error in accept (23)", "Failed to create socket"). 4 is plenty for a
+    // PC and a phone; the least recently used idle one is closed when full.
+    cfg.max_open_sockets = 4;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 10;
     cfg.send_wait_timeout = 10;
