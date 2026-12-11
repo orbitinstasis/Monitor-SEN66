@@ -62,6 +62,7 @@ static char s_pending_email[64];        // code sign-in in progress
 static int s_pending_region;
 static bambu_printer_t s_printers[BAMBU_PRINTERS_MAX];
 static int s_nprinters;
+static bool s_list_tried;               // fork.10.1: list fetched since boot / sign-in
 static conn_t s_conn = CONN_OFF;
 static char s_msg[112];                 // last problem, for the page
 static int64_t s_last_report_us, s_last_pushall_us, s_since_us, s_next_try_us;
@@ -526,9 +527,11 @@ static int finish_signin(const char *token, const char *email, int reg, char *ou
     lock();
     bool found = false;
     for (int i = 0; i < s_nprinters; i++) found |= strcmp(s_printers[i].serial, c->bambu_serial) == 0;
-    if (!found) c->bambu_serial[0] = '\0';
-    if (!c->bambu_serial[0] && s_nprinters == 1)
+    if (!found && listed) c->bambu_serial[0] = '\0';
+    // fork.10.1 (owner): no printer chosen yet: take the first in the list
+    if (!c->bambu_serial[0] && s_nprinters > 0)
         snprintf(c->bambu_serial, sizeof(c->bambu_serial), "%s", s_printers[0].serial);
+    s_list_tried = true;
     s_restart = true;
     unlock();
     settings_save();
@@ -697,6 +700,7 @@ int bambu_web_logout(char *out, size_t len)
     settings_t *c = settings_get();
     c->bambu_email[0] = c->bambu_user[0] = '\0';
     s_nprinters = 0;
+    s_list_tried = false;
     s_restart = true;
     unlock();
     settings_save();
@@ -704,9 +708,48 @@ int bambu_web_logout(char *out, size_t len)
     return reply(out, len, true, "done", "Signed out. The token was deleted from this device.");
 }
 
+// fork.10.1 (owner): after a restart the printer list was empty until
+// "Refresh list". The first page view after boot (or sign-in) loads it, and
+// picks the first printer if none is chosen. Web server task only (HTTPS).
+static void list_once(void)
+{
+    lock();
+    const bool need = !s_list_tried && s_token[0] && settings_get()->bambu_user[0];
+    s_list_tried = true; // once, even if it fails: "Refresh list" retries
+    unlock();
+    if (!need) return;
+    char *token = psram_malloc(SETTINGS_BAMBU_TOKEN_MAX);
+    if (!token) return;
+    lock();
+    snprintf(token, SETTINGS_BAMBU_TOKEN_MAX, "%s", s_token);
+    unlock();
+    char err[96];
+    const bool ok = fetch_printers(token, err, sizeof(err));
+    memset(token, 0, SETTINGS_BAMBU_TOKEN_MAX);
+    free(token);
+    if (!ok) {
+        ESP_LOGW(TAG, "printer list: %s", err);
+        return;
+    }
+    lock();
+    settings_t *c = settings_get();
+    const bool pick = !c->bambu_serial[0] && s_nprinters > 0;
+    if (pick) {
+        snprintf(c->bambu_serial, sizeof(c->bambu_serial), "%s", s_printers[0].serial);
+        s_restart = true;
+    }
+    unlock();
+    if (pick) settings_save();
+}
+
+#ifdef BAMBU_HOST_TEST
+void bambu_test_forget_list(void) { s_nprinters = 0; s_list_tried = false; }
+#endif
+
 int bambu_web_state(char *out, size_t len)
 {
     if (!ensure_init()) return reply(out, len, false, "", "out of memory");
+    list_once();
     const settings_t *c = settings_get();
     const int64_t now = esp_timer_get_time();
     char masked[80], msg[2 * sizeof(s_msg)], pending[16] = "";

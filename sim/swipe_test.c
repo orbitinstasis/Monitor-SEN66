@@ -133,6 +133,10 @@ int main(void){
     /* Sleep button: sleep view, panel closed; no panel while asleep; a tap wakes */
     tapxy(233-45,233+120); run(300);
     printf("Sleep button: sleep %d (expect 1), callback %d (expect 1), panel %d (expect 0)\n",ui_sleep_is_on(),n_sleep,ui_panel_is_open());
+    /* fork.10.1: "Tap to wake" for 10 s, then only the clock and date */
+    printf("sleep hint at once: %d (expect 1)\n",ui_debug_sleep_hint());
+    ticks(9); printf("sleep hint after 9 s: %d (expect 1)\n",ui_debug_sleep_hint());
+    ticks(2); printf("sleep hint after 11 s: %d (expect 0)\n",ui_debug_sleep_hint());
     vdragy(233,100,140); run(400); printf("drag down while asleep: panel %d (expect 0), sleep %d (expect 1)\n",ui_panel_is_open(),ui_sleep_is_on());
     tapxy(233,300); run(300);
     printf("tap while asleep: sleep %d (expect 0), wake callback %d (expect 1), clock mode %d (expect 0)\n",ui_sleep_is_on(),n_wake,ui_clock_is_on());
@@ -144,7 +148,7 @@ int main(void){
     ui_sleep_show(true); ui_set_on_battery(true); ticks(185);
     { uint32_t idl; bool dim, idv; ui_idle_debug(&idl,&dim,&idv); printf("asleep on battery 185 s: dimmed %d (expect 1)\n",dim);
       tapxy(233,300); run(300); ui_tick_1s(); ui_idle_debug(&idl,&dim,&idv);
-      printf("first tap: dimmed %d (expect 0), sleep %d (expect 1)\n",dim,ui_sleep_is_on()); }
+      printf("first tap: dimmed %d (expect 0), sleep %d (expect 1), hint again %d (expect 1)\n",dim,ui_sleep_is_on(),ui_debug_sleep_hint()); }
     tapxy(233,300); run(300); printf("second tap: sleep %d (expect 0), wake callback %d (expect 3)\n",ui_sleep_is_on(),n_wake);
     ui_set_on_battery(false); }
   

@@ -93,6 +93,11 @@ let PRS={enabled:true,signed_in:true,account:'b***@x.com',region:0,pending:'',co
   assert(els.pracct.innerHTML.includes('Signed in')&&els.prsignin.hidden===true);
   assert(els.prsel.innerHTML.includes('serial ending 4F21'));
   PRS={...PRS,printer:{...PRS.printer},report_age_s:600};await eval('prRefresh()');assert.equal(els.prst.textContent,'Printer offline or silent');
+  assert(!els.prtab.innerHTML.includes('Nozzle')&&!els.prtab.innerHTML.includes('AMS')&&els.prtab.innerHTML.includes('Connection'),'fork.10.1: no stale stats when offline');
+  assert(els.prring.style.display=='none');
+  // fork.10.1: an unsaved tick of the master switch survives the 5 s refresh
+  PRS={...PRS,enabled:false};els.prm.checked=true;eval('prDirty()');await eval('prRefresh()');assert.equal(els.prm.checked,true,'unsaved tick kept');
+  PRS={...PRS,enabled:true};
   PRS={...PRS,conn:'refused',msg:'sign in again'};await eval('prRefresh()');assert(els.prst.textContent.includes('refused'));
   PRS={...PRS,signed_in:false,conn:'signed_out',printers:[],serial:''};await eval('prRefresh()');
   assert(els.prsignin.hidden===false&&els.prsel.innerHTML.includes('Sign in first'));

@@ -27,7 +27,9 @@ TOK_OPAQUE = "opaque-token-without-dots-0123456789"  # needs the preference call
 VALID = {TOK_DIRECT, TOK_CODE, TOK_TFA, TOK_OPAQUE}
 DEVICES = {"message": "success", "code": None, "devices": [
     {"dev_id": "0938AB1C4F21", "name": "X2D", "online": True, "print_status": "RUNNING",
-     "dev_model_name": "N6", "dev_product_name": "X2D", "dev_access_code": "12345678"}]}
+     "dev_model_name": "N6", "dev_product_name": "X2D", "dev_access_code": "12345678"},
+    {"dev_id": "01P00A3B2C1D", "name": "P1S", "online": False, "print_status": "IDLE",
+     "dev_model_name": "C12", "dev_product_name": "P1S", "dev_access_code": "87654321"}]}
 log = open(LOG, 'w', buffering=1)
 
 

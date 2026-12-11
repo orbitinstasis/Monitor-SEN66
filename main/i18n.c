@@ -75,7 +75,8 @@ static const char *const TBL[STR_COUNT][LANG_COUNT] = {
     [STR_P_PLUG_TURN_ON] = {"Encender", "Turn plug on", "Einschalten"},
     [STR_P_PLUG_TURN_OFF]= {"Apagar", "Turn plug off", "Ausschalten"},
     [STR_P_PLUG_RETRY]   = {"Reintentar", "Check again", "Erneut prüfen"},
-    [STR_SLEEP_HINT]     = {"Dormido: toca para despertar", "Sleeping: tap to wake", "Schlafmodus: tippen zum Wecken"},
+    // fork.10.1: English only from here on (owner)
+    [STR_SLEEP_HINT]     = {"Tap to wake", "Tap to wake", "Tap to wake"},
 };
 
 // The five levels. In German "MÄSSIG" has an umlaut and is the correct word:

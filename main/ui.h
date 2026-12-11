@@ -171,5 +171,7 @@ bool ui_set_backdrop_buffer(void *buf, size_t len);
 // first tap then only lights it).
 void ui_sleep_show(bool on);
 bool ui_sleep_is_on(void);
+// For the scripted touch test: whether "Tap to wake" is showing (fork.10.1).
+bool ui_debug_sleep_hint(void);
 // Panel auto-close: seconds without a touch before an open panel closes.
 #define UI_PANEL_AUTOCLOSE_S 20

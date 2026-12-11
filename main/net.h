@@ -38,5 +38,10 @@ void net_set_power_save(bool enabled);
 void net_stop(void);
 void net_resume(void);
 
+// fork.10.1: the device answers as NET_HOSTNAME.local (mDNS) and gives the
+// router the same name (DHCP). Call once after net_start().
+#define NET_HOSTNAME "airring"
+void net_mdns_start(void);
+
 // Optional callback when SNTP syncs (to set the RTC).
 void net_set_time_sync_cb(void (*cb)(void));

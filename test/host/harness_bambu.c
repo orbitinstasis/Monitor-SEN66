@@ -21,6 +21,7 @@
 
 void bambu_test_base(const char *api, const char *site, const char *broker);
 void bambu_test_tick(void);
+void bambu_test_forget_list(void);
 
 // ---- clock, network, certificate bundle
 static int64_t NOW = 1000000;
@@ -272,6 +273,14 @@ int main(int argc, char **argv)
     post_login("opaque@x.com", "pa\"ss w0rd"); assert(strstr(OUT, "\"step\":\"done\"") && !strcmp(c->bambu_user, "u_7654321"));
     bambu_web_list(OUT, sizeof OUT); assert(strstr(OUT, "\"ok\":true"));
     bambu_web_select("0938AB1C4F21", OUT, sizeof OUT); assert(strstr(OUT, "\"ok\":true"));
+    // fork.10.1: two printers, none chosen: the first is taken; after a
+    // restart the first page view loads the list (and picks if needed)
+    assert(strstr(state(), "\"serial\":\"01P00A3B2C1D\"") && strstr(OUT, "\"online\":false"));
+    c->bambu_serial[0] = '\0'; bambu_test_forget_list();
+    state(); assert(!strcmp(c->bambu_serial, "0938AB1C4F21") && strstr(OUT, "\"name\":\"P1S\""));
+    bambu_web_select("01P00A3B2C1D", OUT, sizeof OUT); bambu_test_forget_list();
+    state(); assert(!strcmp(c->bambu_serial, "01P00A3B2C1D")); // a choice is kept
+    puts("printer list after restart, first printer picked OK");
 
     // master switch off: closed, and nothing reconnects
     ticks(2); fire(MQTT_EVENT_CONNECTED, NULL);

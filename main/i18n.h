@@ -74,7 +74,7 @@ typedef enum {
     STR_P_PLUG_TURN_ON,    // "Turn plug on"
     STR_P_PLUG_TURN_OFF,   // "Turn plug off"
     STR_P_PLUG_RETRY,      // "Check again"
-    STR_SLEEP_HINT,        // "Sleeping - tap to wake"
+    STR_SLEEP_HINT,        // "Tap to wake"
     STR_COUNT,
 } str_id_t;
 

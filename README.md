@@ -292,6 +292,12 @@ more than one. **Printer: right now** then shows the live status. Status
 only: the monitor never sends the printer a command. Turning the master
 switch off closes every connection to Bambu.
 
+## airring.local
+
+From fork.10.1 the web panel is also at **http://airring.local** (mDNS),
+and the router lists the device as "airring". Windows 10/11, macOS, iOS and
+Linux resolve `.local` names; some Android versions do not (use the IP).
+
 ## Sleep
 
 **Sleep** (web Maintenance card or the swipe-down panel) shows only the clock
@@ -859,6 +865,53 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 at version **1.7.3** (`main/version.h`), taken as a source snapshot (ZIP, no
 git history) in December 2026. To see exactly what this fork changed, diff
 against upstream 1.7.3.
+
+### [1.7.3-fork.10.1] - 2026-12-11
+
+Fixes from the owner's fork.10 device test (17 tests: all passed, with these
+notes) plus mDNS. PC checks only; not compiled with ESP-IDF. Delete
+`sdkconfig` once (new mDNS setting); the first build downloads
+`espressif/mdns` and adds it to `dependencies.lock`.
+
+#### Added
+- **http://airring.local** (mDNS, managed component `espressif/mdns`) and
+  the same name given to the router (DHCP hostname). Why: owner asked for a
+  name instead of the IP. Its allocations go to PSRAM; a "memory: mDNS" boot
+  line shows the cost. Two devices on one network would clash on the name.
+  Files: `main/net.c/.h`, `main/app_main.c`, `main/idf_component.yml`,
+  `sdkconfig.defaults`.
+
+#### Changed
+- **Sleep view:** the hint reads "Tap to wake" and disappears after 10 s,
+  leaving only the time and date; it comes back for 10 s when a tap lights a
+  black (battery) screen. Why: owner, test 9. Files: `main/ui.c/.h`,
+  `main/i18n.c/.h` (English in every column, owner's rule).
+- **Printer list:** with no printer chosen, the first in the list is taken
+  (was: only when there was exactly one). After a restart the first view of
+  the web page loads the list (it stayed empty until Refresh list). Why:
+  owner, test 15 (two printers). File: `main/bambu.c`.
+
+#### Fixed
+- **The Printer monitoring box unticked itself** about 2 s after a click:
+  the 5 s status refresh rewrote it from the saved setting. Now an unsaved
+  change to the box or the region is left alone. Why: owner, test 15. File:
+  `main/webcfg.c` (page JavaScript).
+- **Stale printer values when the printer is offline:** once no report has
+  arrived for 5 minutes, the card shows "Printer offline or silent" and only
+  the connection row, not the last temperatures and AMS. Why: owner, test 17.
+  File: `main/webcfg.c`.
+
+#### Tests
+- `swipe_test` 76 checks (hint visible, gone after 10 s, back after a tap
+  from black). Page test: no stale rows offline, an unsaved tick survives
+  the refresh. Bambu harness: fake account now has two printers; first one
+  picked, list reloaded after a "restart", an existing choice kept.
+
+#### Not verified here
+- mDNS: not compiled here (component not available offline); the Kconfig
+  name `CONFIG_MDNS_MEMORY_ALLOC_SPIRAM` is from memory (an unknown name is
+  only a build warning). `.local` names do not resolve on some Android
+  versions; use the IP there.
 
 ### [1.7.3-fork.10] - 2026-12-11
 

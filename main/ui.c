@@ -1552,6 +1552,10 @@ static lv_obj_t *s_ck_name[3], *s_ck_val[3];
 static lv_obj_t *s_ck_bat;      // fork.9.1: small battery level, on battery only
 static lv_obj_t *s_ck_sleep;    // fork.10: "Sleeping: tap to wake"
 static bool s_sleep_prev_clock; // fork.10: clock mode was on before sleeping
+// fork.10.1 (owner): "Tap to wake" shows for this long after the sleep view
+// appears (or lights up again from black), then only the clock and date stay.
+#define SLEEP_HINT_S 10
+static int s_sleep_hint_left;
 static char s_ck_time_str[8] = "--:--";
 static char s_ck_date_str[48];
 static lv_point_t s_ck_press;
@@ -1688,6 +1692,7 @@ static void sleep_widgets(bool sleeping)
     }
     if (sleeping) lv_obj_remove_flag(s_ck_sleep, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(s_ck_sleep, LV_OBJ_FLAG_HIDDEN);
+    s_sleep_hint_left = sleeping ? SLEEP_HINT_S : 0;
 }
 
 void ui_sleep_show(bool on)
@@ -1709,6 +1714,7 @@ void ui_sleep_show(bool on)
 }
 
 bool ui_sleep_is_on(void) { return s_sleep_on; }
+bool ui_debug_sleep_hint(void) { return s_ck_sleep && !lv_obj_has_flag(s_ck_sleep, LV_OBJ_FLAG_HIDDEN); }
 
 void ui_clock_show(bool on)
 {
@@ -2299,8 +2305,16 @@ void ui_tick_1s(void)
     // without a touch (any touch on it restarts the count).
     if (s_panel_open && inactivo_ms >= UI_PANEL_AUTOCLOSE_S * 1000u) panel_close(true);
 
+    // fork.10.1: the sleep hint goes after SLEEP_HINT_S seconds
+    if (s_sleep_hint_left > 0 && --s_sleep_hint_left == 0 && s_ck_sleep)
+        lv_obj_add_flag(s_ck_sleep, LV_OBJ_FLAG_HIDDEN);
+
     if (s_dimmed && inactivo_ms < 1500) {
         ui_wake(); // there was a touch: turn on and go back to the previous page
+        if (s_sleep_on && s_ck_sleep) { // lit again from black: show the hint again
+            lv_obj_remove_flag(s_ck_sleep, LV_OBJ_FLAG_HIDDEN);
+            s_sleep_hint_left = SLEEP_HINT_S;
+        }
     } else if (s_clock_on && s_on_battery && !s_dimmed && s_idle_s >= UI_CLOCK_BATTERY_OFF_S) {
         // fork.9.1 (owner): clock mode never dims on mains, but on battery
         // the screen goes black after 3 minutes; a touch brings the clock

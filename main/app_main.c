@@ -1234,6 +1234,8 @@ void app_main(void)
     ESP_ERROR_CHECK(net_init());
     ESP_ERROR_CHECK(net_start());
     mem_step("WiFi (more once joined)");
+    net_mdns_start(); // fork.10.1: http://airring.local
+    mem_step("mDNS");
     ESP_ERROR_CHECK(webcfg_start(get_sample_for_web));
     mem_step("web server");
     webcfg_set_co2_recal(recal_request, recal_status);

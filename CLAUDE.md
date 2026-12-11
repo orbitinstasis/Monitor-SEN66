@@ -1090,10 +1090,13 @@ b01e1d3 (v1.7.9, 18-11-2026):
 
 ## Handoff: next steps for whoever picks this up (updated 11-12-2026)
 
-**Where things stand:** fork.10 (`1.7.3-fork.10`) was built in the sandbox
-on 11-12-2026 from the list below and delivered as `Monitor-SEN66-fork.10.zip`
-plus the extracted files in the shared folder. **Not yet compiled with ESP-IDF
-or flashed.** Everything is in the README Changelog. Next: the owner builds
+**Where things stand (11-12-2026):** fork.10 was built, flashed and tested
+by the owner: all 17 tests passed (boot memory: 88 KB internal free after
+the sensor task, 90 KB at 30 s, with printer monitoring OFF at that boot;
+WiFi costs 72 KB, display 50, screen 48, web 12). fork.10.1 (`1.7.3-fork.10.1`)
+= his notes from that test + mDNS (airring.local), delivered the same day,
+not yet built. Still wanted from him: the "30 s after boot" memory line with
+printer monitoring ON (TLS session up). Everything is in the README Changelog. Next: the owner builds
 (delete `sdkconfig` first: new mbedTLS settings; `git rm main/mic.c
 main/mic.h main/fork_features.h`), fix compile errors, then his device test,
 then Bambu phase 1b. fork.9.1 was the last version tested on the device.

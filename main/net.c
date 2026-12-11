@@ -11,6 +11,7 @@
 #include "esp_netif_sntp.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "mdns.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -99,6 +100,8 @@ esp_err_t net_init(void)
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif");
     ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop");
     s_sta_netif = esp_netif_create_default_wifi_sta();
+    // fork.10.1: the name the router shows for this device
+    esp_netif_set_hostname(s_sta_netif, NET_HOSTNAME);
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_RETURN_ON_ERROR(esp_wifi_init(&cfg), TAG, "wifi init");
@@ -205,6 +208,20 @@ void net_set_power_save(bool enabled)
 }
 
 void net_set_time_sync_cb(void (*cb)(void)) { s_time_cb = cb; }
+
+// fork.10.1: mDNS, so the panel is at http://airring.local. The mDNS
+// component follows the WiFi events itself, so it needs nothing on sleep and
+// wake. Two devices on one network would both claim the name: the second
+// gets a renamed one (mDNS conflict resolution), so use the IP then.
+void net_mdns_start(void)
+{
+    esp_err_t err = mdns_init();
+    if (err == ESP_OK) err = mdns_hostname_set(NET_HOSTNAME);
+    if (err == ESP_OK) err = mdns_instance_name_set("AirRing air quality monitor");
+    if (err == ESP_OK) err = mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+    if (err == ESP_OK) ESP_LOGI(TAG, "web panel also at http://%s.local", NET_HOSTNAME);
+    else ESP_LOGW(TAG, "mDNS not started: %s", esp_err_to_name(err));
+}
 
 void net_stop(void)
 {
